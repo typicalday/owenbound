@@ -8,10 +8,12 @@ const { default: ts } = await import('typescript').catch((error) => {
 export { ts };
 
 const globalConstants = new Set(['Infinity', 'NaN', 'undefined']);
+const localConstructors = new Set(['Error', 'Map', 'Set']);
 const primitiveConversions = new Set(['Boolean', 'Number', 'String']);
 const globalTypes = new Set([
-  'AbortSignal', 'Array', 'Awaited', 'Error', 'Exclude', 'Extract', 'NonNullable', 'Omit',
-  'Parameters', 'Partial', 'Pick', 'Readonly', 'ReadonlyArray', 'Record', 'Required', 'ReturnType',
+  'AbortSignal', 'Array', 'Awaited', 'Error', 'Exclude', 'Extract', 'Map', 'NonNullable', 'Omit',
+  'Parameters', 'Partial', 'Pick', 'Readonly', 'ReadonlyArray', 'ReadonlyMap', 'ReadonlySet', 'Record',
+  'Required', 'ReturnType', 'Set',
 ]);
 const staticOperations = new Map([
   ['Array', new Set(['from', 'isArray', 'of'])],
@@ -22,6 +24,64 @@ const restrictedMembers = new Set([
   '__proto__', 'addEventListener', 'apply', 'arguments', 'bind', 'call', 'callee', 'caller',
   'constructor', 'dispatchEvent', 'onabort', 'prototype', 'reason', 'removeEventListener', 'throwIfAborted',
 ]);
+const suppressionDirective = /@ts-(?:ignore|expect-error|nocheck)/iu;
+const numericBinaryOperators = new Set([
+  ts.SyntaxKind.MinusToken,
+  ts.SyntaxKind.AsteriskToken,
+  ts.SyntaxKind.SlashToken,
+  ts.SyntaxKind.PercentToken,
+  ts.SyntaxKind.AsteriskAsteriskToken,
+  ts.SyntaxKind.LessThanLessThanToken,
+  ts.SyntaxKind.GreaterThanGreaterThanToken,
+  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
+  ts.SyntaxKind.AmpersandToken,
+  ts.SyntaxKind.BarToken,
+  ts.SyntaxKind.CaretToken,
+]);
+const numericCompoundAssignments = new Set([
+  ts.SyntaxKind.MinusEqualsToken,
+  ts.SyntaxKind.AsteriskEqualsToken,
+  ts.SyntaxKind.SlashEqualsToken,
+  ts.SyntaxKind.PercentEqualsToken,
+  ts.SyntaxKind.AsteriskAsteriskEqualsToken,
+  ts.SyntaxKind.LessThanLessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanGreaterThanEqualsToken,
+  ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
+  ts.SyntaxKind.AmpersandEqualsToken,
+  ts.SyntaxKind.BarEqualsToken,
+  ts.SyntaxKind.CaretEqualsToken,
+]);
+
+export function reportSuppressionDirectives(source, report) {
+  const reportedRanges = [];
+  const isCovered = (position) => reportedRanges.some(([start, end]) => position >= start && position < end);
+  const reportRange = (start, end) => {
+    if (isCovered(start)) return;
+    reportedRanges.push([start, end]);
+    report(start, 'Remove the TypeScript suppression directive.');
+  };
+  const checkRanges = (ranges) => {
+    if (!ranges) return;
+    for (const range of ranges) {
+      if (isCovered(range.pos)) continue;
+      if (suppressionDirective.test(source.text.slice(range.pos, range.end))) {
+        reportRange(range.pos, range.end);
+      }
+    }
+  };
+  function walk(node) {
+    checkRanges(ts.getLeadingCommentRanges(source.text, node.pos));
+    checkRanges(ts.getTrailingCommentRanges(source.text, node.end));
+    for (const child of node.getChildren(source)) walk(child);
+  }
+  walk(source);
+  for (const directive of source.commentDirectives ?? []) {
+    reportRange(directive.range.pos, directive.range.end);
+  }
+  if (source.checkJsDirective?.enabled === false) {
+    reportRange(source.checkJsDirective.pos, source.checkJsDirective.end);
+  }
+}
 
 function createProgram(file) {
   return ts.createProgram([file], { noResolve: true, noLib: true, types: [] });
@@ -70,11 +130,139 @@ function isApprovedGlobalUse(node) {
   const { parent, text } = node;
   if (globalConstants.has(text)) return true;
   if (ts.isTypeReferenceNode(parent) && globalTypes.has(text)) return true;
-  if (ts.isNewExpression(parent) && parent.expression === node && text === 'Error') return true;
+  if (ts.isNewExpression(parent) && parent.expression === node && localConstructors.has(text)) return true;
   if (ts.isCallExpression(parent) && parent.expression === node && primitiveConversions.has(text)) return true;
   return ts.isPropertyAccessExpression(parent) && parent.expression === node &&
     staticOperations.get(text)?.has(parent.name.text) && ts.isCallExpression(parent.parent) &&
     parent.parent.expression === parent;
+}
+
+function isNumericExpression(node, checker, source, numericSymbols) {
+  if (!node) return false;
+  while (ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node) ||
+      ts.isAsExpression(node) && ts.isTypeReferenceNode(node.type) &&
+      ts.isIdentifier(node.type.typeName) && node.type.typeName.text === 'const') {
+    node = node.expression;
+  }
+  if (ts.isNumericLiteral(node)) return true;
+  if (ts.isPrefixUnaryExpression(node)) {
+    return [
+      ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.TildeToken,
+      ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken,
+    ].includes(node.operator);
+  }
+  if (ts.isPostfixUnaryExpression(node)) {
+    return node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken;
+  }
+  if (ts.isBinaryExpression(node)) {
+    const op = node.operatorToken.kind;
+    if (numericBinaryOperators.has(op)) return true;
+    if (op === ts.SyntaxKind.PlusToken || op === ts.SyntaxKind.QuestionQuestionToken) {
+      return isNumericExpression(node.left, checker, source, numericSymbols) &&
+        isNumericExpression(node.right, checker, source, numericSymbols);
+    }
+    return false;
+  }
+  if (ts.isConditionalExpression(node)) {
+    return isNumericExpression(node.whenTrue, checker, source, numericSymbols) &&
+      isNumericExpression(node.whenFalse, checker, source, numericSymbols);
+  }
+  if (ts.isCallExpression(node)) {
+    if (ts.isIdentifier(node.expression) && node.expression.text === 'Number' &&
+        !isLocalIdentifier(checker, source, node.expression)) {
+      return true;
+    }
+    if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'Math' &&
+        !isLocalIdentifier(checker, source, node.expression.expression) &&
+        staticOperations.get('Math').has(node.expression.name.text)) {
+      return true;
+    }
+    return false;
+  }
+  if (ts.isIdentifier(node)) {
+    const symbol = referenceSymbol(checker, node);
+    return Boolean(symbol && numericSymbols.has(symbol));
+  }
+  return false;
+}
+
+export function findNumericBindings(source, checker) {
+  const candidates = new Map();
+  const writes = new Map();
+  const disqualified = new Set();
+  const addWrite = (symbol, rhs) => {
+    if (!writes.has(symbol)) writes.set(symbol, []);
+    writes.get(symbol).push(rhs);
+  };
+  function collect(node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const symbol = checker.getSymbolAtLocation(node.name);
+      if (symbol) {
+        if (symbol.declarations?.length === 1 && node.initializer && !ts.isCatchClause(node.parent)) {
+          candidates.set(symbol, node.initializer);
+        } else {
+          disqualified.add(symbol);
+        }
+      }
+    }
+    const target = writeTarget(node);
+    if (target) {
+      if (ts.isIdentifier(target)) {
+        const symbol = referenceSymbol(checker, target);
+        if (symbol) {
+          if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+            disqualified.add(symbol);
+          } else if (ts.isBinaryExpression(node) && !numericCompoundAssignments.has(node.operatorToken.kind)) {
+            addWrite(symbol, node.right);
+          }
+        }
+      } else {
+        (function disqualifyAssigned(expr) {
+          if (ts.isIdentifier(expr) && !isNonReferenceIdentifier(expr)) {
+            const symbol = referenceSymbol(checker, expr);
+            if (symbol) disqualified.add(symbol);
+          }
+          ts.forEachChild(expr, disqualifyAssigned);
+        })(target);
+      }
+    }
+    ts.forEachChild(node, collect);
+  }
+  collect(source);
+
+  const grounded = new Set();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [symbol, initializer] of candidates) {
+      if (disqualified.has(symbol) || grounded.has(symbol)) continue;
+      if (isNumericExpression(initializer, checker, source, grounded)) {
+        grounded.add(symbol);
+        changed = true;
+      }
+    }
+  }
+
+  const numericSymbols = new Set(grounded);
+  changed = true;
+  while (changed) {
+    changed = false;
+    for (const symbol of [...numericSymbols]) {
+      const initializer = candidates.get(symbol);
+      const symbolWrites = writes.get(symbol) ?? [];
+      if (!isNumericExpression(initializer, checker, source, numericSymbols) ||
+          symbolWrites.some((rhs) => !isNumericExpression(rhs, checker, source, numericSymbols))) {
+        numericSymbols.delete(symbol);
+        changed = true;
+      }
+    }
+  }
+  return numericSymbols;
+}
+
+export function isSafeNumericIndex(node, checker, source, numericSymbols) {
+  return isNumericExpression(node, checker, source, numericSymbols);
 }
 
 function writeTarget(node) {
@@ -151,16 +339,13 @@ export function inspectFile(file, root, { allowedImports, step, privateModule = 
   for (const diagnostic of program.getSyntacticDiagnostics(source)) {
     report(diagnostic.start ?? 0, ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '));
   }
-  const directives = /^\s*\/\/\s*@ts-(?:ignore|expect-error|nocheck)\b/gmu;
-  for (const match of source.text.matchAll(directives)) {
-    const comment = match[0].indexOf('//');
-    report(match.index + comment, 'Remove the TypeScript suppression directive.');
-  }
+  reportSuppressionDirectives(source, report);
   for (const directive of [
     ...source.referencedFiles, ...source.typeReferenceDirectives, ...source.libReferenceDirectives,
   ]) {
     report(directive.pos, 'Remove the triple-slash reference.');
   }
+  const numericBindings = step || privateModule ? findNumericBindings(source, checker) : new Set();
   let context;
   if (step || privateModule) {
     let handlers = 0;
@@ -216,8 +401,8 @@ export function inspectFile(file, root, { allowedImports, step, privateModule = 
       } else if (node.kind === ts.SyntaxKind.ThisKeyword || node.kind === ts.SyntaxKind.SuperKeyword) {
         reject('Use explicit local values in place of this or super.');
       } else if (ts.isComputedPropertyName(node) || ts.isElementAccessExpression(node) &&
-          !ts.isNumericLiteral(node.argumentExpression)) {
-        reject('Use a named property or a literal numeric index. Computed member access is unavailable in a step.');
+          !isSafeNumericIndex(node.argumentExpression, checker, source, numericBindings)) {
+        reject('Use a named property or a safe numeric index. Computed member access is unavailable in a step.');
       } else if (ts.isIdentifier(node) && !isNonReferenceIdentifier(node) &&
           !(ts.isTypeReferenceNode(node.parent) && node.parent.parent &&
             ts.isAsExpression(node.parent.parent) && node.text === 'const') &&

@@ -4,7 +4,7 @@ import { inspectAcceptance, inspectUnit } from './test-isolation.mjs';
 import { inspectDeclarations, inspectWorkflow } from './declaration-isolation.mjs';
 import { inspectAdapter } from './adapter-isolation.mjs';
 import { inventoryPath, isSourcePath } from './step-scope.mjs';
-import { inspectFile, isHandlerDeclaration, ts } from './step-boundaries.mjs';
+import { inspectFile, isHandlerDeclaration, isNonReferenceIdentifier, memberName, reportSuppressionDirectives, ts } from './step-boundaries.mjs';
 
 const supportedSource = /^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:ts|mts|mjs|js)$/u;
 const relativeSpecifier = /^\.\.?\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:ts|mts|mjs|js)$/u;
@@ -14,8 +14,20 @@ const handlerPath = /(?:^|\/)steps\/([a-z][a-z0-9-]*)\/run\.ts$/u;
 const externalSpecifier = /^(?:node:[a-z][a-z0-9_]*(?:\/[a-z0-9_]+)*|(?:@[a-z0-9_.-]+\/)?[a-z0-9_-][a-z0-9_.-]*(?:\/[a-z0-9_-][a-z0-9_.-]*)*)$/u;
 const packagePrefix = '@typicalday/owenflow';
 const inspectorFilesystem = '@typicalday/owenflow-inspect/filesystem';
+const forbiddenExternalModules = new Set(['node:module', 'module', 'node:vm', 'vm']);
+const forbiddenDynamicNames = new Set([
+  'Function', 'Proxy', 'Reflect', 'WebAssembly', 'eval', 'global', 'globalThis', 'require',
+]);
+const forbiddenDynamicMembers = new Set([
+  'Function', '__proto__', '_linkedBinding', 'binding', 'constructor', 'createRequire', 'dlopen', 'eval',
+  'getBuiltinModule', 'getOwnPropertyDescriptor', 'getOwnPropertyDescriptors', 'getPrototypeOf',
+  'loadEnvFile', 'mainModule', 'prototype', 'require', 'setPrototypeOf',
+]);
 const frameworkExports = new Map([
-  [packagePrefix, new Set(['ArtifactDefinition', 'defineArtifact', 'StepDefinition', 'defineStep', 'compileWorkflow', 'runWorkflow', 'WorkflowRunError'])],
+  [packagePrefix, new Set([
+    'ArtifactDefinition', 'defineArtifact', 'StepDefinition', 'defineStep',
+    'compileWorkflow', 'describeWorkflow', 'runWorkflow', 'WorkflowRunError',
+  ])],
   [`${packagePrefix}/artifact`, new Set(['ArtifactDefinition', 'defineArtifact'])],
   [`${packagePrefix}/step-api`, new Set(['StepDefinition', 'defineStep'])],
   [`${packagePrefix}/verification`, new Set()],
@@ -215,19 +227,27 @@ function importPermitted(module, target, typeOnly) {
   if (role === 'host') return ['workflow', 'adapter', 'host'].includes(target.role) || typeOnly && target.role === 'declaration';
   if (role === 'unit' || role === 'unit support') {
     return owner === target.owner && ['handler', 'unit support'].includes(target.role) ||
-      typeOnly && target.role === 'declaration';
+      target.role === 'declaration';
   }
   if (role === 'acceptance') return ['workflow', 'declaration', 'adapter'].includes(target.role);
-  if (role === 'integration') return ['workflow', 'declaration', 'adapter', 'host', 'verification'].includes(target.role);
-  return true;
+  if (role === 'integration' || role === 'verification') {
+    return ['workflow', 'declaration', 'adapter', 'host', 'verification'].includes(target.role);
+  }
+  return false;
 }
 
 function externalPermitted(role, target, names, typeOnly) {
   if (role === 'handler' || role === 'private') return typeOnly && target === `${packagePrefix}/step-api`;
   if (role === 'unit' || role === 'unit support') {
-    return target === 'node:assert/strict' ||
-      target === 'node:test' && names.every((name) => ['default', 'test', 'it', 'describe', 'suite', 'before', 'after', 'beforeEach', 'afterEach'].includes(name)) ||
-      typeOnly && target === `${packagePrefix}/step-api`;
+    if (target === 'node:assert/strict') return true;
+    if (target === 'node:test') {
+      return names.every((name) => ['default', 'test', 'it', 'describe', 'suite', 'before', 'after', 'beforeEach', 'afterEach'].includes(name));
+    }
+    const exported = frameworkExports.get(target);
+    if (!exported || target === `${packagePrefix}/verification`) return false;
+    if (typeOnly) return true;
+    const allowedUnit = ['compileWorkflow', 'describeWorkflow', 'runWorkflow', 'StepDefinition', 'defineStep', 'WorkflowRunError'];
+    return names.every((name) => exported.has(name) && allowedUnit.includes(name));
   }
   if (role === 'acceptance') {
     return target === 'node:assert/strict' ||
@@ -236,15 +256,18 @@ function externalPermitted(role, target, names, typeOnly) {
       target === 'node:child_process' && names.every((name) => name === 'spawnSync') ||
       frameworkExports.has(target);
   }
-  if (role === 'verification') return target.startsWith('node:') || frameworkExports.has(target);
+  if (role === 'verification') {
+    return !forbiddenExternalModules.has(target) && (target.startsWith('node:') || frameworkExports.has(target));
+  }
   if (role === 'integration') {
-    return target.startsWith('node:') || frameworkExports.has(target) || target === inspectorFilesystem;
+    return !forbiddenExternalModules.has(target) &&
+      (target.startsWith('node:') || frameworkExports.has(target) || target === inspectorFilesystem);
   }
   if (role === 'adapter' && target === 'hono') return !typeOnly && names.every((name) => name === 'Hono');
   const allowed = {
     declaration: ['ArtifactDefinition', 'defineArtifact'],
     workflow: ['StepDefinition', 'defineStep', 'compileWorkflow'],
-    adapter: ['runWorkflow', 'WorkflowRunError'],
+    adapter: ['describeWorkflow', 'runWorkflow', 'WorkflowRunError'],
   }[role];
   const exported = frameworkExports.get(target);
   return !!exported && (typeOnly || names.every((name) => exported.has(name) && allowed.includes(name)));
@@ -272,7 +295,8 @@ function imports(module, modules) {
     function permitted({ name, typeOnly }) {
       if (module.role === 'host') {
         return (module.imports.has(specifier.text) || typeOnly && module.typeImports.has(specifier.text)) &&
-          (file ? importPermitted(module, modules.get(file), typeOnly) : external !== undefined);
+          (file ? importPermitted(module, modules.get(file), typeOnly)
+            : external !== undefined && !forbiddenExternalModules.has(external));
       }
       return file ? importPermitted(module, modules.get(file), typeOnly)
         : external !== undefined && externalPermitted(module.role, external, [name], typeOnly);
@@ -290,8 +314,9 @@ function imports(module, modules) {
   }
 }
 
-function unrestrictedVerification(module) {
-  return module.role === 'verification';
+function isImportMetaUrl(node) {
+  return ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword &&
+    ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node && node.parent.name.text === 'url';
 }
 
 function inspectSyntax(module) {
@@ -302,17 +327,33 @@ function inspectSyntax(module) {
   for (const directive of [...source.referencedFiles, ...source.typeReferenceDirectives, ...source.libReferenceDirectives]) {
     report(directive.pos, 'Remove the triple-slash reference.');
   }
-  for (const match of source.text.matchAll(/(?:\/\/|\/\*)\s*@ts-(?:ignore|expect-error|nocheck)\b/gu)) {
-    report(match.index, 'Remove the TypeScript suppression directive.');
-  }
+  reportSuppressionDirectives(source, report);
+  const checkDynamicCapabilities = ['host', 'verification', 'integration'].includes(module.role);
+  const allowImportMetaUrl = ['acceptance', 'integration', 'host', 'verification'].includes(module.role);
   function visit(node) {
-    if (ts.isExportDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isImportTypeNode(node) ||
+    if (ts.isExportDeclaration(node) || (ts.isExportAssignment(node) && node.isExportEquals) ||
+        ts.isImportEqualsDeclaration(node) || ts.isImportTypeNode(node) ||
         ts.isModuleDeclaration(node) || node.kind === ts.SyntaxKind.DeclareKeyword ||
-        (!unrestrictedVerification(module) && node.kind === ts.SyntaxKind.ImportKeyword) ||
-        (!unrestrictedVerification(module) && !['acceptance', 'integration', 'host'].includes(module.role) && ts.isMetaProperty(node)) ||
-        (module.role === 'host' && ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
-          ['require', 'eval', 'Function'].includes(node.expression.text))) {
+        node.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isMetaProperty(node) && (!allowImportMetaUrl || !isImportMetaUrl(node)))) {
       report(node, 'Use approved static imports and named declarations without import aliases, re-exports, or ambient declarations.');
+    }
+    if (checkDynamicCapabilities) {
+      if (ts.isIdentifier(node) && !isNonReferenceIdentifier(node)) {
+        if (forbiddenDynamicNames.has(node.text)) {
+          report(node, `Use approved static imports without dynamic evaluation or reflection (${node.text}).`);
+        } else if (node.text === 'process' &&
+            !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node)) {
+          report(node, 'Access only explicit named properties on process.');
+        }
+      }
+      const member = memberName(node);
+      if (member && (ts.isIdentifier(member) || ts.isStringLiteral(member)) && forbiddenDynamicMembers.has(member.text) ||
+          ts.isElementAccessExpression(node) &&
+          (ts.isStringLiteral(node.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(node.argumentExpression)) &&
+          forbiddenDynamicMembers.has(node.argumentExpression.text)) {
+        report(node, 'Use approved static imports without reflective loading or dynamic evaluation.');
+      }
     }
     ts.forEachChild(node, visit);
   }
@@ -370,7 +411,21 @@ export function lintApplication(root, { inventory } = {}) {
     for (const module of modules.values()) {
       if (module.role === 'adapter') inspectAdapter(module, modules);
       else if (module.role === 'workflow') inspectWorkflow(module, modules, workflows.get(module.path), steps);
-      else if (module.role === 'unit' || module.role === 'unit support') inspectUnit(module, modules);
+      else if (module.role === 'unit' || module.role === 'unit support') inspectUnit(module, modules, steps);
+    }
+    for (const module of modules.values()) {
+      if (module.role !== 'unit' && module.role !== 'unit support') continue;
+      for (const check of module.pendingGraphChecks ?? []) {
+        const target = modules.get(check.file);
+        const valid = Boolean(target && (
+          check.kind === 'value' ? target.exportedGraphs?.has(check.name) : target.exportedGraphFactories?.has(check.name)
+        ));
+        if (!valid) {
+          module.report(check.position, check.message);
+        } else if (check.executesHandler) {
+          module.callsHandler = true;
+        }
+      }
     }
     for (const module of modules.values()) {
       if (module.role !== 'unit') continue;
