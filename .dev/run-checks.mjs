@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, globSync } from 'node:fs';
+import { appendFileSync, existsSync, globSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { discoverTests, fullSuites, planChecks, reportPlan, reportStepDependencies, runTests } from '../tools/check-selection.mjs';
@@ -16,7 +18,12 @@ const { values } = parseArgs({
     'defer-workerd': { type: 'boolean' },
   },
 });
-const npm = (...args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd: root, stdio: 'inherit' });
+const runNpm = (npmArgs, env = process.env) => (
+  process.env.npm_execpath
+    ? execFileSync(process.execPath, [process.env.npm_execpath, ...npmArgs], { cwd: root, env, stdio: 'inherit' })
+    : execFileSync('npm', npmArgs, { cwd: root, env, stdio: 'inherit' })
+);
+const npm = (...npmArgs) => runNpm(npmArgs);
 const installedExample = 'examples/create-order/';
 const orderWorkerSuites = new Set(['workflows/order/order.test.mjs', 'tests/http.test.mjs']
   .map((file) => installedExample + file));
@@ -26,7 +33,8 @@ const independentPlatformTests = new Set([
   'test/typed-declarations.test.ts', 'test/workflow.test.ts', 'test/verification.test.ts',
   '.dev/check-selection.test.mjs', '.dev/pr-scope.test.mjs', '.dev/step-boundaries.test.mjs',
   '.dev/npm-dependency-tree.test.mjs', '.dev/step-dependency-report.test.mjs',
-  'test/recording.test.ts', 'test/r2-recording.test.ts', '.dev/runtime-boundaries.test.mjs', 'packages/inspect/test/inspector.test.mjs',
+  'test/recording.test.ts', 'test/r2-recording.test.ts', '.dev/runtime-boundaries.test.mjs',
+  '.dev/workerd/smoke.test.mjs', 'packages/inspect/test/inspector.test.mjs',
 ]);
 
 try {
@@ -66,18 +74,32 @@ try {
         .map((file) => file.slice(installedExample.length));
       const packageSelection = plan.mode === 'full' ? []
         : orderSuites.length ? orderSuites.flatMap((file) => ['--suite', file]) : ['--smoke-only'];
-      const retain = values['retain-package'] ? ['--retain', values['retain-package']] : [];
-      npm('run', 'check:package', '--', ...retain, ...packageSelection);
-
       const runWorkerd = plan.mode === 'full' || verifiesOrder || tests.includes(workerdSuite);
-      if (values['defer-workerd'] && process.env.GITHUB_OUTPUT) {
-        appendFileSync(process.env.GITHUB_OUTPUT, `mode=${plan.mode}\nworkerd=${runWorkerd}\n`);
-      }
-      if (runWorkerd && !values['defer-workerd']) {
-        if (!existsSync(new URL('./workerd/node_modules/.bin/workerd', import.meta.url))) {
-          npm('--prefix', '.dev/workerd', 'ci', '--ignore-scripts');
+      const needsTempPackageDir = runWorkerd && !values['defer-workerd'] && !values['retain-package'];
+      const tempPackageRoot = needsTempPackageDir ? mkdtempSync(join(tmpdir(), 'owenflow-checked-package-')) : undefined;
+      const packageDir = values['retain-package'] ?? (tempPackageRoot ? join(tempPackageRoot, 'package') : undefined);
+      const retain = packageDir ? ['--retain', packageDir] : [];
+      try {
+        // Reuse the dist/ output produced by the build step immediately above instead of rebuilding in prepack.
+        runNpm(['run', 'check:package', '--', ...retain, ...packageSelection], {
+          ...process.env,
+          OWENFLOW_SKIP_PREPACK: '1',
+        });
+
+        if (values['defer-workerd'] && process.env.GITHUB_OUTPUT) {
+          appendFileSync(process.env.GITHUB_OUTPUT, `mode=${plan.mode}\nworkerd=${runWorkerd}\n`);
         }
-        npm('--prefix', '.dev/workerd', 'test');
+        if (runWorkerd && !values['defer-workerd']) {
+          if (!existsSync(new URL('./workerd/node_modules/.bin/workerd', import.meta.url))) {
+            npm('--prefix', '.dev/workerd', 'ci', '--ignore-scripts');
+          }
+          runNpm(['--prefix', '.dev/workerd', 'test', '--', '--package-dir', packageDir], {
+            ...process.env,
+            OWENFLOW_PACKAGE_DIR: packageDir,
+          });
+        }
+      } finally {
+        if (tempPackageRoot) rmSync(tempPackageRoot, { recursive: true, force: true });
       }
     }
   }
