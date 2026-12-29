@@ -43,6 +43,11 @@
           "application/steps/quote-delivery/run.ts", "application/steps/review-delivery-budget/run.ts"
         ],
         "acceptance": ["workflows/delivery-check/delivery-check.test.ts"]
+      },
+      {
+        "path": "workflows/delivery-check/quote-delivery.ts",
+        "steps": ["application/steps/quote-delivery/run.ts"],
+        "acceptance": ["workflows/delivery-check/delivery-check.test.ts"]
       }
     ],
     "declarations": [

@@ -8,6 +8,7 @@ import type { InvocationRecord } from "./types.ts";
 export type {
   ArtifactCapture, InvocationEvent, InvocationRecord, RecordedArtifact, RecordedBinding, RecordedGraph,
   RecordedJsonValue, RecordedOccurrence, RecordedOutcome, RecordedStepTrace, RecordedTraceInput,
+  RecordingMetadata, RecordingMetadataValue,
 } from "./types.ts";
 
 const validator = new Validator(structuredClone(invocationRecordSchema) as Schema, "2020-12");

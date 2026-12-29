@@ -9,4 +9,8 @@ test('checks whether the base delivery rate alone exceeds the purchase limit', a
     { deliveryBudget: { baseRateWithinLimit: true } });
   assert.deepEqual(await reviewDeliveryBudget({ inputs: { baseRate: 126, purchaseLimit }, signal }),
     { deliveryBudget: { baseRateWithinLimit: false } });
+  assert.deepEqual(await reviewDeliveryBudget({ inputs: { baseRate: 350, purchaseLimit: { orderId: 'order-test', maxTotalCents: 350 } }, signal }),
+    { deliveryBudget: { baseRateWithinLimit: true } });
+  assert.deepEqual(await reviewDeliveryBudget({ inputs: { baseRate: 350, purchaseLimit: { orderId: 'order-test', maxTotalCents: 349 } }, signal }),
+    { deliveryBudget: { baseRateWithinLimit: false } });
 });

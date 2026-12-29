@@ -10,4 +10,4 @@ export const shippingSchema: JsonSchema = {
   additionalProperties: false,
 };
 
-export const baseRateSchema: JsonSchema = { type: 'integer', minimum: 0, maximum: 750 };
+export const baseRateSchema: JsonSchema = { type: 'integer', minimum: 0, maximum: 350 };

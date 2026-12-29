@@ -52,12 +52,27 @@ export interface RecordedBinding {
   readonly artifact: string;
 }
 
+export interface RecordingClock {
+  /** Monotonic time in milliseconds for event elapsed times. */
+  readonly now: () => number;
+  /** Optional wall-clock time in milliseconds since Unix epoch for `startedAt`. */
+  readonly dateNow?: () => number;
+}
+
+export type RecordingMetadataValue = string | number | boolean;
+
+export type RecordingMetadata = Readonly<Record<string, RecordingMetadataValue>>;
+
 export interface RecordedGraph {
+  readonly moduleId?: string;
+  readonly moduleRevision?: string;
   readonly artifacts: readonly string[];
   readonly inputBindings: readonly RecordedBinding[];
   readonly outputBindings: readonly RecordedBinding[];
   readonly steps: readonly {
     readonly id: string;
+    readonly moduleId?: string;
+    readonly moduleRevision?: string;
     readonly inputs: readonly string[];
     readonly outputs: readonly string[];
     readonly inputBindings: readonly RecordedBinding[];
@@ -113,6 +128,7 @@ export interface InvocationRecord {
   readonly workflowRevision: string;
   readonly graph: RecordedGraph;
   readonly policy: { readonly mode: RecordingPolicy["mode"]; readonly maxBytes: number };
+  readonly metadata?: RecordingMetadata;
   readonly runId: string | null;
   readonly events: readonly InvocationEvent[];
   readonly outcome: RecordedOutcome;

@@ -1,5 +1,8 @@
 import { describeWorkflow } from '../core/index.ts';
 import type { ArtifactMap, CompiledWorkflow, WorkflowDescription } from '../core/index.ts';
+import { canonicalJson } from './canonical-json.ts';
+
+export { canonicalJson } from './canonical-json.ts';
 
 export type VerificationSubject =
   | { readonly kind: 'workflow' }
@@ -38,15 +41,6 @@ export interface VerificationPlan {
   readonly selected: readonly VerificationSelection[];
   readonly deferred: readonly string[];
   readonly fallbackReasons: readonly string[];
-}
-
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-    return `{${entries.map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
 }
 
 function wiring(graph: WorkflowDescription): string {
@@ -255,6 +249,9 @@ export function planVerification<Inputs extends ArtifactMap, Outputs extends Art
     }
     if (!hasMatch && change.kind === 'contract') {
       fullReasons.add(`No verification claim covers contract ${change.artifact}`);
+    }
+    if (!hasMatch && change.kind === 'instance') {
+      fullReasons.add(`No verification claim covers instance ${change.artifact}`);
     }
   }
   if (fullReasons.size > 0) return fullPlan();

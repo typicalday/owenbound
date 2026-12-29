@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
-import { repositoryLayoutFindings, runtimeBoundaryFindings } from './runtime-boundaries.mjs';
+import { fileURLToPath } from 'node:url';
+import { repositoryLayoutFindings, runtimeBoundaryFiles, runtimeBoundaryFindings } from './runtime-boundaries.mjs';
 
 test('example and adapter source must have a repository owner', () => {
   assert.deepEqual(repositoryLayoutFindings(['examples/create-order/hosts/http.ts', 'src/adapters/r2/index.ts',
@@ -57,5 +60,48 @@ test('storage dependencies, loaders and delivery cannot leak across the portable
     ['packages/inspect/ui/record.mjs', 'import "../filesystem/store.mjs";'],
     ['packages/inspect/ui/dom.mjs', 'import "../server.mjs";'],
     ['packages/inspect/ui/dom.mjs', 'element.innerHTML = artifact.value;'],
+  ]) assert.ok(runtimeBoundaryFindings(file, source).length, `${file}: ${source}`);
+});
+
+test('src/verification is linted as a workerd-compatible layer limited to itself and src/core', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const discovered = runtimeBoundaryFiles(root);
+  assert.ok(discovered.includes('src/verification/index.ts'));
+  assert.ok(discovered.includes('src/verification/canonical-json.ts'));
+  for (const file of discovered.filter((path) => path.startsWith('src/verification/'))) {
+    assert.deepEqual(runtimeBoundaryFindings(file, readFileSync(join(root, file), 'utf8')), [], file);
+  }
+
+  for (const [file, source] of [
+    ['src/verification/index.ts', 'import { describeWorkflow } from "../core/index.ts";'],
+    ['src/verification/index.ts', 'import type { WorkflowDescription } from "../core/index.ts";'],
+    ['src/verification/index.ts', 'import { canonicalJson } from "./canonical-json.ts";'],
+    ['src/verification/index.ts', 'export { canonicalJson } from "./canonical-json.ts";'],
+    ['src/verification/canonical-json.ts', 'export function canonicalJson(value: unknown): string { return JSON.stringify(value); }'],
+  ]) assert.deepEqual(runtimeBoundaryFindings(file, source), [], `${file}: ${source}`);
+
+  // Explicit negative controls: node:*, unapproved internal layers, third-party deps, dynamic loaders, host globals.
+  for (const [file, source] of [
+    ['src/verification/index.ts', 'import { readFile } from "node:fs";'],
+    ['src/verification/index.ts', 'import { createHash } from "node:crypto";'],
+    ['src/verification/canonical-json.ts', 'import type { Stats } from "node:fs";'],
+    ['src/verification/canonical-json.ts', 'type Fs = import("node:fs").Stats;'],
+    ['src/verification/index.ts', 'import("node:fs");'],
+    ['src/verification/index.ts', 'require("node:fs");'],
+    ['src/verification/index.ts', 'import { Validator } from "@cfworker/json-schema";'],
+    ['src/verification/index.ts', 'import { createInvocationRecorder } from "../recording/recorder.ts";'],
+    ['src/verification/index.ts', 'import type { InvocationRecord } from "../recording/types.ts";'],
+    ['src/verification/index.ts', 'import { r2RecordingSink } from "../adapters/r2/index.ts";'],
+    ['src/verification/index.ts', 'import { planChecks } from "../../tools/check-selection.mjs";'],
+    ['src/verification/index.ts', 'import { fileRecordingSink } from "@typicalday/owenflow-inspect/filesystem";'],
+    ['src/verification/index.ts', 'import { describeWorkflow } from "src/core/index.ts";'],
+    ['src/verification/index.ts', 'import { x } from ".hidden-package";'],
+    ['src/verification/index.ts', 'fetch("/verify");'],
+    ['src/verification/index.ts', 'const env = process.env;'],
+    ['src/verification/index.ts', 'console.log("debug");'],
+    ['src/verification/canonical-json.ts', 'setTimeout(() => {}, 0);'],
+    ['src/core/workflow.ts', 'import { planVerification } from "../verification/index.ts";'],
+    ['src/recording/recorder.ts', 'import { canonicalJson } from "../verification/canonical-json.ts";'],
+    ['src/adapters/r2/index.ts', 'import { canonicalJson } from "../../verification/index.ts";'],
   ]) assert.ok(runtimeBoundaryFindings(file, source).length, `${file}: ${source}`);
 });

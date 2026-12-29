@@ -16,9 +16,11 @@ const { values } = parseArgs({
     retain: { type: 'string' },
     suite: { type: 'string', multiple: true },
     'smoke-only': { type: 'boolean' },
+    'skip-build': { type: 'boolean' },
   },
 });
 assert.ok(!(values['smoke-only'] && values.suite), 'Use --smoke-only on its own.');
+const skipBuild = Boolean(values['skip-build']) || process.env.OWENFLOW_SKIP_PREPACK === '1';
 const fullExamples = !values['smoke-only'] && !values.suite;
 const recordingSuite = 'tests/recording.test.mjs';
 const checksInspector = fullExamples || values.suite?.includes(recordingSuite);
@@ -45,7 +47,12 @@ function commitFixture(directory, files) {
 }
 
 try {
-  const [packed] = JSON.parse(run(npm, ['pack', '--json', '--pack-destination', scratch], root));
+  if (skipBuild) {
+    assert.ok(existsSync(join(root, 'dist/src')), 'Missing dist/src; run npm run build before check:package with --skip-build.');
+  }
+  const [packed] = JSON.parse(run(npm, [
+    'pack', ...(skipBuild ? ['--ignore-scripts'] : []), '--json', '--pack-destination', scratch,
+  ], root));
   const tarball = join(scratch, packed.filename);
   const testedDigest = sha256(readFileSync(tarball));
   const app = join(scratch, 'customer');
@@ -221,7 +228,7 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
   let inspectorTarball;
   if (checksInspector) {
     const [inspector] = JSON.parse(run(npm, [
-      'pack', '--workspace', '@typicalday/owenflow-inspect', '--json', '--pack-destination', scratch,
+      'pack', '--workspace', '@typicalday/owenflow-inspect', '--ignore-scripts', '--json', '--pack-destination', scratch,
     ], root));
     assert.equal(inspector.name, '@typicalday/owenflow-inspect');
     assert.equal(inspector.filename, `typicalday-owenflow-inspect-${pkg.version}.tgz`);

@@ -293,9 +293,8 @@ function appFixture(t) {
       });
     `,
     'test-driver.ts': `
-      import { entry } from './steps/domain/run.ts';
-      import { observer } from './steps/observe/run.ts';
-      export const entries = [entry, observer];
+      import { graph } from './workflow.ts';
+      export const entries = [graph];
     `,
     '.owenflow-policy.json': JSON.stringify(manifest),
   };
@@ -540,4 +539,516 @@ test('application linter follows a literal CLI probe to its graph and rejects mu
   `);
   assert.match(lintApplication(root, { inventory: approval }).join('\n'),
     /workflow.test.ts:.*must enroll under every reachable workflow: workflow.ts/u);
+});
+
+test('step checker rejects all TypeScript suppression directive forms and ignores string literals', (t) => {
+  const bypasses = [
+    ['triple-slash ts-ignore', '/// @ts-ignore\n'],
+    ['quad-slash ts-expect-error', '//// @ts-expect-error\n'],
+    ['block comment ts-ignore', '/* @ts-ignore */\n'],
+    ['jsdoc ts-expect-error', '/** @ts-expect-error */\n'],
+    ['multiline block ts-nocheck', '/*\n * @ts-nocheck\n */\n'],
+    ['uppercase ts-nocheck', '// @TS-NOCHECK\n'],
+    ['trailing line ts-ignore', 'export const normalize = () => { const value = 1; // @ts-ignore\n return { result: { message: String(value), words: 1 } }; };'],
+    ['inline block ts-expect-error', 'export const normalize = () => ({ result: { message: String(/* @ts-expect-error */ 1), words: 1 } });'],
+  ];
+  for (const [name, source] of bypasses) {
+    const candidate = source.startsWith('export const normalize') ? source : `${source}${validStep}`;
+    const findings = checkPilot(fixture(t, candidate));
+    assert.ok(findings.some((finding) => /suppression directive/u.test(finding)), `${name}: ${findings.join('\n')}`);
+  }
+  const allowedStringAndCheck = `// @ts-check\nexport const normalize = () => ({ result: { message: '// @ts-ignore /* @ts-nocheck */', words: 1 } });`;
+  assert.deepEqual(checkPilot(fixture(t, allowedStringAndCheck)), []);
+});
+
+test('application linter rejects suppression directive bypasses across all module roles', (t) => {
+  const cases = [
+    ['adapter', 'run.ts', '/// @ts-ignore\n'],
+    ['declaration', 'artifacts.ts', '/** @ts-expect-error */\n'],
+    ['unit', 'steps/domain/run.test.ts', '/*\n * @ts-nocheck\n */\n'],
+    ['verification', 'test-driver.ts', '// @TS-NOCHECK\n'],
+  ];
+  for (const [role, path, directive] of cases) {
+    const { root, files } = appFixture(t);
+    write(root, path, `${directive}${files[path]}`);
+    const findings = lintApplication(root);
+    assert.ok(findings.some((finding) => /suppression directive/u.test(finding)), `${role}: ${findings.join('\n')}`);
+  }
+  const { root } = appFixture(t);
+  const approval = structuredClone(manifest);
+  approval.isolation.hosts = [{ path: 'hosts/http.ts', imports: ['../run.ts'] }];
+  write(root, 'hosts/http.ts', `import { run } from '../run.ts';\n/* @ts-ignore */\nexport const execute = run;`);
+  assert.match(lintApplication(root, { inventory: approval }).join('\n'), /suppression directive/u);
+});
+
+test('step checker accepts local Set, Map, and safe local numeric indexing while rejecting escapes', (t) => {
+  const accepted = `
+    import type { NormalizeMessageHandler } from '../contracts.ts';
+    export const normalize: NormalizeMessageHandler = ({ inputs }) => {
+      const words: readonly string[] = inputs.request.message.trim().split(/\\s+/u);
+      const seen: Set<string> = new Set();
+      const counts: Map<string, number> = new Map();
+      const readonlySeen: ReadonlySet<string> = seen;
+      const readonlyCounts: ReadonlyMap<string, number> = counts;
+      let cursor = 0;
+      for (let i = 0; i < words.length; i += 1) {
+        const current = words[i];
+        const next = words[i + 1];
+        const previous = words[cursor];
+        cursor = cursor + 1;
+        seen.add(current);
+        counts.set(current, (counts.get(current) ?? 0) + (next === previous ? 1 : 1));
+      }
+      const last = words[words.length - 1];
+      const mid = words[Math.floor(words.length / 2)];
+      const coerced = words[Number(0)];
+      return { result: { message: [last, mid, coerced, String(readonlySeen.size), String(readonlyCounts.size)].join(' '), words: seen.size } };
+    };
+  `;
+  assert.deepEqual(checkPilot(fixture(t, accepted)), []);
+
+  const rejectedControls = [
+    ['module-scope Set in step', 'const cache = new Set<string>();\n', /Only type declarations/],
+    ['module-scope Map in step', 'const cache = new Map<string, number>();\n', /Only type declarations/],
+    ['Set constructor alias', withStatement('const S = Set; return new S();'), /ambient name Set/],
+    ['Map prototype access', withStatement('return Map.prototype;'), /ambient name Map|Member prototype/],
+    ['WeakMap constructor', withStatement('return new WeakMap();'), /ambient name WeakMap/],
+    ['reassigned index to string', withStatement('let i = 0; i = "constructor"; return (() => {})[i];'), /Computed member/],
+    ['fake numeric type annotation on string', withStatement('const key: number = "constructor"; return (() => {})[key];'), /Computed member/],
+    ['string concatenation with number', withStatement('return (() => {})[0 + "constructor"];'), /Computed member/],
+    ['unverified length property', withStatement('const obj = { length: "constructor" }; return (() => {})[obj.length];'), /Computed member/],
+    ['uncoerced parameter index', withStatement('const pick = (items: readonly string[], i: number) => items[i]; return pick([], 0);'), /Computed member/],
+    ['indexed write on local array', withStatement('const items = [1, 2]; const i = 0; items[i] = 3; return items;'), /Writes to members/],
+    ['for-in reassigned index', withStatement('let i = 0; for (i in { constructor: 1 }) {} return (() => {})[i];'), /Computed member/],
+  ];
+  for (const [name, source, evidence] of rejectedControls) {
+    const candidate = source.startsWith('export const normalize') ? source : `${source}${validStep}`;
+    const findings = checkPilot(fixture(t, candidate));
+    assert.ok(findings.some((finding) => evidence.test(finding)), `${name}: ${findings.join('\n')}`);
+  }
+
+  const { root, files } = appFixture(t);
+  write(root, 'steps/domain/private.ts', `const shared = new Map<string, number>();\n${files['steps/domain/private.ts']}`);
+  assert.match(lintApplication(root).join('\n'), /Only type declarations/u);
+});
+
+test('application linter closes verification and host bypasses while accepting valid static usage', (t) => {
+  const { root } = appFixture(t);
+  const approval = structuredClone(manifest);
+  approval.isolation.hosts = [{
+    path: 'hosts/http.ts',
+    imports: ['node:url', 'node:module', 'node:vm', '../run.ts'],
+  }];
+  const validHost = `
+    import { fileURLToPath } from 'node:url';
+    import { run } from '../run.ts';
+    export const location = fileURLToPath(import.meta.url);
+    export const arg = process.argv[1];
+    export const execute = run;
+  `;
+  const validVerification = `
+    import { fileURLToPath } from 'node:url';
+    import { planVerification } from '@typicalday/owenflow/verification';
+    import { graph } from './workflow.ts';
+    export const driverPath = fileURLToPath(import.meta.url);
+    export const targets = [graph, planVerification];
+  `;
+  write(root, 'hosts/http.ts', validHost);
+  write(root, 'test-driver.ts', validVerification);
+  assert.deepEqual(lintApplication(root, { inventory: approval }), []);
+
+  const verificationRejections = [
+    ['dynamic import', "export const load = () => import('./second.ts');", /approved static imports/],
+    ['direct handler import', "import { entry } from './steps/domain/run.ts';\nexport const entries = [entry];", /verification: \.\/steps\/domain\/run\.ts/],
+    ['private module import', "import { value } from './steps/domain/private.ts';\nexport const entries = [value];", /verification: \.\/steps\/domain\/private\.ts/],
+    ['node:module import', "import { createRequire } from 'node:module';\nexport const req = createRequire;", /verification: node:module/],
+    ['node:vm import', "import { runInNewContext } from 'node:vm';\nexport const exec = runInNewContext;", /verification: node:vm/],
+    ['new Function', "export const run = new Function('return 1');", /dynamic evaluation or reflection \(Function\)/],
+    ['indirect eval', "export const run = (0, eval)('1');", /dynamic evaluation or reflection \(eval\)/],
+    ['globalThis reflection', "export const run = globalThis['eval'];", /dynamic evaluation or reflection \(globalThis\)/],
+    ['process.getBuiltinModule', "export const mod = process.getBuiltinModule('node:module');", /reflective loading or dynamic evaluation/],
+    ['aliased process', "const proc = process;\nexport const argv = proc.argv;", /explicit named properties on process/],
+    ['import.meta.resolve', "export const target = import.meta.resolve('./workflow.ts');", /approved static imports/],
+  ];
+  for (const [name, source, evidence] of verificationRejections) {
+    write(root, 'hosts/http.ts', validHost);
+    write(root, 'test-driver.ts', source);
+    const findings = lintApplication(root, { inventory: approval });
+    assert.ok(findings.some((finding) => evidence.test(finding)), `verification ${name}: ${findings.join('\n')}`);
+  }
+
+  const hostRejections = [
+    ['new Function', "import { run } from '../run.ts';\nexport const bad = new Function('return 1');\nexport const execute = run;", /dynamic evaluation or reflection \(Function\)/],
+    ['aliased eval', "import { run } from '../run.ts';\nconst runEval = eval;\nexport const bad = runEval('1');\nexport const execute = run;", /dynamic evaluation or reflection \(eval\)/],
+    ['indirect eval', "import { run } from '../run.ts';\nexport const bad = (0, eval)('1');\nexport const execute = run;", /dynamic evaluation or reflection \(eval\)/],
+    ['globalThis.Function', "import { run } from '../run.ts';\nexport const bad = globalThis.Function;\nexport const execute = run;", /dynamic evaluation or reflection \(globalThis\)/],
+    ['constructor escape', "import { run } from '../run.ts';\nexport const bad = (() => {}).constructor;\nexport const execute = run;", /reflective loading or dynamic evaluation/],
+    ['template constructor escape', "import { run } from '../run.ts';\nexport const bad = (() => {})[`constructor`];\nexport const execute = run;", /reflective loading or dynamic evaluation/],
+    ['process.getBuiltinModule', "import { run } from '../run.ts';\nexport const bad = process.getBuiltinModule('node:module');\nexport const execute = run;", /reflective loading or dynamic evaluation/],
+    ['aliased process', "import { run } from '../run.ts';\nconst proc = process;\nexport const bad = proc.env;\nexport const execute = run;", /explicit named properties on process/],
+    ['node:module createRequire', "import { createRequire } from 'node:module';\nimport { run } from '../run.ts';\nexport const bad = createRequire;\nexport const execute = run;", /host: node:module/],
+    ['node:vm', "import { runInNewContext } from 'node:vm';\nimport { run } from '../run.ts';\nexport const bad = runInNewContext;\nexport const execute = run;", /host: node:vm/],
+    ['import.meta.resolve', "import { run } from '../run.ts';\nexport const bad = import.meta.resolve('../steps/domain/run.ts');\nexport const execute = run;", /approved static imports/],
+  ];
+  for (const [name, source, evidence] of hostRejections) {
+    write(root, 'test-driver.ts', validVerification);
+    write(root, 'hosts/http.ts', source);
+    const findings = lintApplication(root, { inventory: approval });
+    assert.ok(findings.some((finding) => evidence.test(finding)), `host ${name}: ${findings.join('\n')}`);
+  }
+});
+
+test('application linter restores describeWorkflow in frameworkExports with proper role boundaries', (t) => {
+  const { root, files } = appFixture(t);
+  write(root, 'run.ts', `
+    import { describeWorkflow, runWorkflow } from '@typicalday/owenflow';
+    import { graph } from './workflow.ts';
+    export function describe() { return describeWorkflow(graph); }
+    export async function run(request: unknown) {
+      const { outputs } = await runWorkflow(graph, { inputs: { request } });
+      return outputs.result;
+    }
+  `);
+  write(root, 'workflow.test.ts', `
+    import assert from 'node:assert/strict';
+    import { test } from 'node:test';
+    import { describeWorkflow, runWorkflow } from '@typicalday/owenflow';
+    import { graph } from './second.ts';
+    import { describe, run } from './run.ts';
+    test('describes and runs', async () => {
+      assert.equal(describe().steps.length, 2);
+      assert.equal(describeWorkflow(graph).steps.length, 1);
+      assert.equal(await run(1), 2);
+      assert.equal((await runWorkflow(graph, { inputs: { request: 2 } })).outputs.result, 3);
+    });
+  `);
+  assert.deepEqual(lintApplication(root), []);
+
+  write(root, 'artifacts.ts', `import { describeWorkflow } from '@typicalday/owenflow';\n${files['artifacts.ts']}`);
+  assert.match(lintApplication(root).join('\n'), /declaration: @typicalday\/owenflow/u);
+});
+
+test('application linter accepts single-node graph unit tests and rejects multi-node or fake step graphs', (t) => {
+  const { root, files } = appFixture(t);
+  write(root, 'steps/domain/run.test.ts', `
+    import assert from 'node:assert/strict';
+    import { test } from 'node:test';
+    import { compileWorkflow, describeWorkflow, runWorkflow, StepDefinition, WorkflowRunError } from '@typicalday/owenflow';
+    import { contract } from './contract.ts';
+    import { entry } from './run.ts';
+
+    const workflow = compileWorkflow({
+      inputs: contract.inputs,
+      steps: [new StepDefinition({ ...contract, run: entry })],
+      outputs: contract.outputs,
+    });
+
+    test('runs single-node graph', async () => {
+      assert.equal(describeWorkflow(workflow).steps.length, 1);
+      const { outputs } = await runWorkflow(workflow, { inputs: { request: 4 } });
+      assert.deepEqual(outputs, { result: 5 });
+      await assert.rejects(() => runWorkflow(workflow, { inputs: { request: -1 } }), WorkflowRunError);
+    });
+  `);
+  assert.deepEqual(lintApplication(root), []);
+
+  // Also accept defineStep from @typicalday/owenflow/step-api, explicit artifacts, Map, safe numeric indexing, and unit support factory.
+  write(root, 'steps/domain/fixture.ts', `
+    import { compileWorkflow } from '@typicalday/owenflow';
+    import { defineStep } from '@typicalday/owenflow/step-api';
+    import { request, result } from '../../artifacts.ts';
+    import { contract } from './contract.ts';
+    import { entry } from './run.ts';
+
+    const step = defineStep({ ...contract, run: entry });
+    export const singleGraph = compileWorkflow({
+      inputs: { request },
+      steps: [step],
+      outputs: { result },
+    });
+    export function buildGraph() {
+      return compileWorkflow({
+        inputs: contract.inputs,
+        steps: [defineStep({ ...contract, run: entry })],
+        outputs: contract.outputs,
+      });
+    }
+  `);
+  write(root, 'steps/domain/run.test.ts', `
+    import assert from 'node:assert/strict';
+    import { test } from 'node:test';
+    import { runWorkflow } from '@typicalday/owenflow';
+    import { buildGraph, singleGraph } from './fixture.ts';
+
+    test('runs single-node graph from support', async () => {
+      const inputs = [1, 2];
+      const results = new Map<number, number>();
+      for (let i = 0; i < inputs.length; i += 1) {
+        const value = inputs[i];
+        const { outputs } = await runWorkflow(singleGraph, { inputs: { request: value } });
+        results.set(value, outputs.result);
+      }
+      assert.equal(results.get(1), 2);
+      assert.deepEqual((await runWorkflow(buildGraph(), { inputs: { request: 3 } })).outputs, { result: 4 });
+    });
+  `);
+  assert.deepEqual(lintApplication(root), []);
+
+  const unitRejections = [
+    ['multi-node graph', `
+      import { test } from 'node:test';
+      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenflow';
+      import { contract } from './contract.ts';
+      import { entry } from './run.ts';
+      const step = new StepDefinition({ ...contract, run: entry });
+      const workflow = compileWorkflow({ inputs: contract.inputs, steps: [step, step], outputs: contract.outputs });
+      test('two nodes', () => runWorkflow(workflow, { inputs: { request: 1 } }));
+    `, /single-node workflow/],
+    ['zero-node graph', `
+      import { test } from 'node:test';
+      import { compileWorkflow, runWorkflow } from '@typicalday/owenflow';
+      import { contract } from './contract.ts';
+      const workflow = compileWorkflow({ inputs: contract.inputs, steps: [], outputs: contract.outputs });
+      test('empty', () => runWorkflow(workflow, { inputs: { request: 1 } }));
+    `, /single-node workflow/],
+    ['inline stub handler', `
+      import { test } from 'node:test';
+      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenflow';
+      import { contract } from './contract.ts';
+      const workflow = compileWorkflow({
+        inputs: contract.inputs,
+        steps: [new StepDefinition({ ...contract, run: () => ({ result: 1 }) })],
+        outputs: contract.outputs,
+      });
+      test('stub', () => runWorkflow(workflow, { inputs: { request: 1 } }));
+    `, /owning step handler/],
+    ['wrong contract', `
+      import { test } from 'node:test';
+      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenflow';
+      import { observerContract } from '../observe/contract.ts';
+      import { entry } from './run.ts';
+      const workflow = compileWorkflow({
+        inputs: observerContract.inputs,
+        steps: [new StepDefinition({ ...observerContract, run: entry })],
+        outputs: observerContract.outputs,
+      });
+      test('wrong contract', () => runWorkflow(workflow, { inputs: { result: 1 } }));
+    `, /owning step handler/],
+    ['compiled and described without running', `
+      import { test } from 'node:test';
+      import { compileWorkflow, describeWorkflow, StepDefinition } from '@typicalday/owenflow';
+      import { contract } from './contract.ts';
+      import { entry } from './run.ts';
+      const workflow = compileWorkflow({
+        inputs: contract.inputs,
+        steps: [new StepDefinition({ ...contract, run: entry })],
+        outputs: contract.outputs,
+      });
+      test('describe only', () => { describeWorkflow(workflow); });
+    `, /directly call its approved handler/],
+    ['running a fake non-compiled graph', `
+      import { test } from 'node:test';
+      import { runWorkflow } from '@typicalday/owenflow';
+      const fake = {};
+      test('fake graph', () => runWorkflow(fake, { inputs: { request: 1 } }));
+    `, /Run only a single-node workflow/],
+    ['aliasing compileWorkflow', `
+      import { test } from 'node:test';
+      import { compileWorkflow } from '@typicalday/owenflow';
+      const build = compileWorkflow;
+      test('alias', () => build({}));
+    `, /Call compileWorkflow directly/],
+    ['runtime ArtifactDefinition in unit', `
+      import { test } from 'node:test';
+      import { ArtifactDefinition } from '@typicalday/owenflow/artifact';
+      import { entry } from './run.ts';
+      test('fake artifact', () => [ArtifactDefinition, entry({ inputs: { request: 1 }, signal: new AbortController().signal })]);
+    `, /unit: @typicalday\/owenflow\/artifact/],
+  ];
+  for (const [name, source, evidence] of unitRejections) {
+    write(root, 'steps/domain/fixture.ts', files['steps/domain/fixture.ts']);
+    write(root, 'steps/domain/run.test.ts', source);
+    const findings = lintApplication(root);
+    assert.ok(findings.some((finding) => evidence.test(finding)), `unit ${name}: ${findings.join('\n')}`);
+  }
+});
+
+test('application linter supports Worker and library adapter profiles while rejecting business logic', (t) => {
+  const { root } = appFixture(t);
+  const approval = structuredClone(manifest);
+  approval.isolation.adapters = ['run.ts', 'worker.ts', 'named-worker.ts'];
+
+  write(root, 'run.ts', `
+    import { describeWorkflow, runWorkflow } from '@typicalday/owenflow';
+    import { graph } from './workflow.ts';
+
+    export const run = async (request: unknown, signal?: AbortSignal) => {
+      const { outputs } = await runWorkflow(graph, {
+        inputs: { request },
+        ...(signal !== undefined ? { signal } : {}),
+      });
+      return outputs.result;
+    };
+
+    const runWithAnd = async (request: unknown, signal?: AbortSignal) => {
+      const { outputs } = await runWorkflow(graph, {
+        inputs: { request },
+        ...(signal && { signal }),
+      });
+      return { outputs, result: outputs.result };
+    };
+
+    export const describe = () => describeWorkflow(graph);
+    export default { run, runWithAnd, describe };
+  `);
+
+  write(root, 'worker.ts', `
+    import { WorkflowRunError } from '@typicalday/owenflow';
+    import { run } from './run.ts';
+
+    export default {
+      async fetch(request: Request): Promise<Response> {
+        const url = new URL(request.url);
+        if (request.method !== 'POST' || url.pathname !== '/domain') {
+          return Response.json({ error: 'Not found.' }, { status: 404 });
+        }
+        let body: unknown;
+        try {
+          body = await request.json();
+        } catch {
+          return Response.json({ error: 'Invalid JSON.' }, { status: 400 });
+        }
+        let result;
+        try {
+          result = await run(body, request.signal);
+        } catch (error) {
+          if (error instanceof WorkflowRunError && error.phase === 'input') {
+            return Response.json({ error: 'Invalid request.' }, { status: 400 });
+          }
+          if (error instanceof WorkflowRunError && error.phase === 'aborted') {
+            return Response.json({ error: 'Request cancelled.' }, { status: 499 });
+          }
+          throw error;
+        }
+        return Response.json(result, { status: result ? 200 : 409 });
+      },
+    };
+  `);
+
+  write(root, 'named-worker.ts', `
+    import { run } from './run.ts';
+
+    export const worker = {
+      fetch: async (request: Request): Promise<Response> => {
+        const { pathname } = new URL(request.url);
+        if (pathname !== '/text') {
+          return new Response(null, { status: 404 });
+        }
+        const text = await request.text();
+        const result = await run(JSON.parse(text), request.signal);
+        return new Response(JSON.stringify(result), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    };
+
+    export default worker;
+  `);
+
+  assert.deepEqual(lintApplication(root, { inventory: approval }), []);
+
+  const workerRejections = [
+    ['business eligibility branch', 'worker.ts', `
+      import { run } from './run.ts';
+      export default {
+        async fetch(request: Request) {
+          const body = await request.json();
+          if (body.amount > 10) return Response.json({ error: 'too big' }, { status: 400 });
+          return Response.json(await run(body));
+        },
+      };
+    `, /Use transport operations/],
+    ['rate arithmetic in Worker', 'worker.ts', `
+      import { run } from './run.ts';
+      export default {
+        async fetch(request: Request) {
+          const body = await request.json();
+          return Response.json(await run(body.amount * 10));
+        },
+      };
+    `, /Use transport operations/],
+    ['non-output status ternary', 'worker.ts', `
+      import { run } from './run.ts';
+      export default {
+        async fetch(request: Request) {
+          const body = await request.json();
+          return Response.json(await run(body), { status: body.vip ? 200 : 403 });
+        },
+      };
+    `, /Use transport operations/],
+    ['outbound fetch in Worker', 'worker.ts', `
+      export default {
+        async fetch(request: Request) {
+          return fetch(request.url);
+        },
+      };
+    `, /Use transport operations/],
+    ['direct env I/O call in Worker', 'worker.ts', `
+      export default {
+        async fetch(request: Request, env: { DB: { query: (sql: string) => unknown } }) {
+          return Response.json(await env.DB.query(request.url));
+        },
+      };
+    `, /Use transport operations/],
+    ['extra helper method on Worker export', 'worker.ts', `
+      import { run } from './run.ts';
+      export default {
+        async fetch(request: Request) { return Response.json(await run(await request.json())); },
+        decide(amount: number) { return amount > 10; },
+      };
+    `, /Use a workflow adapter/],
+    ['shadowing Response in Worker', 'worker.ts', `
+      import { run } from './run.ts';
+      export default {
+        async fetch(request: Request) {
+          const Response = { json: (v: unknown) => v };
+          return Response.json(await run(await request.json()));
+        },
+      };
+    `, /Do not shadow the transport intrinsics/],
+    ['fabricated decision field in library adapter', 'run.ts', `
+      import { runWorkflow } from '@typicalday/owenflow';
+      import { graph } from './workflow.ts';
+      export const run = async (request: unknown) => {
+        const { outputs } = await runWorkflow(graph, { inputs: { request } });
+        return { result: outputs.result, approved: true };
+      };
+    `, /Use transport operations/],
+    ['describeWorkflow on non-workflow', 'run.ts', `
+      import { describeWorkflow } from '@typicalday/owenflow';
+      export const describe = (other: unknown) => describeWorkflow(other);
+    `, /Use transport operations/],
+  ];
+  for (const [name, path, source, evidence] of workerRejections) {
+    const validRun = `
+      import { runWorkflow } from '@typicalday/owenflow';
+      import { graph } from './workflow.ts';
+      export const run = async (request: unknown) => {
+        const { outputs } = await runWorkflow(graph, { inputs: { request } });
+        return outputs.result;
+      };
+    `;
+    const validWorker = `
+      import { run } from './run.ts';
+      export default {
+        async fetch(request: Request) { return Response.json(await run(await request.json())); },
+      };
+    `;
+    write(root, 'run.ts', validRun);
+    write(root, 'worker.ts', validWorker);
+    write(root, path, source);
+    const findings = lintApplication(root, { inventory: approval });
+    assert.ok(findings.some((finding) => evidence.test(finding)), `adapter ${name}: ${findings.join('\n')}`);
+  }
 });

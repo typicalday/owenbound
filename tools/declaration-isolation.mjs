@@ -14,7 +14,7 @@ function namedProperties(node, expected) {
   for (const property of node.properties) {
     if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) return undefined;
     const { name } = property;
-    if ((!ts.isIdentifier(name) && !ts.isStringLiteral(name)) || values.has(name.text)) return undefined;
+    if ((!ts.isIdentifier(name) && !ts.isStringLiteral(name)) || name.text === '__proto__' || values.has(name.text)) return undefined;
     values.set(name.text, ts.isPropertyAssignment(property) ? property.initializer : name);
   }
   if (expected && (values.size !== expected.length || !expected.every((key) => values.has(key)))) return undefined;

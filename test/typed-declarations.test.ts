@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ArtifactDefinition, compileWorkflow, describeWorkflow, runWorkflow, StepDefinition, WorkflowRunError } from "../src/core/index.ts";
+import { ArtifactDefinition, compileWorkflow, defineArtifact, defineStep, describeWorkflow, runWorkflow, StepDefinition, WorkflowRunError } from "../src/core/index.ts";
 import type { Step } from "../src/core/step-api.ts";
 
 interface Quote {
@@ -65,4 +65,147 @@ test("class admission is limited to Owenflow declarations", () => {
   }
   assert.throws(() => compileWorkflow({ inputs: { other: new OtherArtifact() }, outputs: {}, steps: [] }),
     /must be a plain object/);
+});
+
+test("links structurally identical artifact declarations across instances and carries optional module metadata", async () => {
+  const reorderedSchema = {
+    required: ["text"],
+    properties: { text: { minLength: 1, type: "string" } },
+    type: "object",
+  } as const;
+  const moduleMeta = { moduleId: "@acme/quotes", moduleRevision: "1.0.0+build.7" } as const;
+
+  const originalFromInput = new ArtifactDefinition<Quote>("quote.original", quoteSchema, moduleMeta);
+  const originalFromStep = defineArtifact<Quote>("quote.original", reorderedSchema, moduleMeta);
+  const revisedFromStep = new ArtifactDefinition<Quote>("quote.revised", quoteSchema, moduleMeta);
+  const revisedFromOutput = new ArtifactDefinition<Quote>("quote.revised", reorderedSchema, moduleMeta);
+
+  assert.notEqual(originalFromInput, originalFromStep);
+  assert.notEqual(revisedFromStep, revisedFromOutput);
+  assert.ok(Object.isFrozen(originalFromInput));
+  assert.equal(originalFromInput.moduleId, moduleMeta.moduleId);
+  assert.equal(originalFromInput.moduleRevision, moduleMeta.moduleRevision);
+
+  const plainOriginal = new OriginalQuote();
+  assert.deepEqual(Object.keys(plainOriginal), ["name", "schema"]);
+
+  const step = new StepDefinition({
+    id: "revise",
+    moduleId: "@acme/quotes/revise",
+    moduleRevision: "1.0.0",
+    inputs: { original: originalFromStep },
+    outputs: { revised: revisedFromStep },
+    run: ({ inputs }) => ({ revised: { text: inputs.original.text.trim() } }),
+  });
+
+  const workflow = compileWorkflow({
+    moduleId: "@acme/quotes/workflow",
+    moduleRevision: "2.0.0",
+    inputs: { original: originalFromInput },
+    outputs: { revised: revisedFromOutput },
+    steps: [step],
+  });
+
+  const description = describeWorkflow(workflow);
+  assert.equal(description.moduleId, "@acme/quotes/workflow");
+  assert.equal(description.moduleRevision, "2.0.0");
+  assert.deepEqual(description.contracts, [
+    {
+      artifact: "quote.original",
+      schema: quoteSchema,
+      moduleId: "@acme/quotes",
+      moduleRevision: "1.0.0+build.7",
+    },
+    {
+      artifact: "quote.revised",
+      schema: reorderedSchema,
+      moduleId: "@acme/quotes",
+      moduleRevision: "1.0.0+build.7",
+    },
+  ]);
+  assert.equal(description.steps[0]?.moduleId, "@acme/quotes/revise");
+  assert.equal(description.steps[0]?.moduleRevision, "1.0.0");
+
+  const result = await runWorkflow(workflow, { inputs: { original: { text: "  linked  " } } });
+  assert.deepEqual(result.outputs, { revised: { text: "linked" } });
+});
+
+test("rejects conflicting schemas, mismatched module identity, or malformed module labels", () => {
+  const base = defineArtifact<Quote>("quote.original", quoteSchema, {
+    moduleId: "@acme/quotes",
+    moduleRevision: "1.0.0",
+  });
+  const differentSchema = defineArtifact<Quote>("quote.original", {
+    type: "object",
+    properties: { text: { type: "string", minLength: 2 } },
+    required: ["text"],
+  }, {
+    moduleId: "@acme/quotes",
+    moduleRevision: "1.0.0",
+  });
+  const differentModule = defineArtifact<Quote>("quote.original", quoteSchema, {
+    moduleId: "@acme/other",
+    moduleRevision: "1.0.0",
+  });
+  const differentRevision = defineArtifact<Quote>("quote.original", quoteSchema, {
+    moduleId: "@acme/quotes",
+    moduleRevision: "2.0.0",
+  });
+  const unattributed = defineArtifact<Quote>("quote.original", quoteSchema);
+
+  for (const conflict of [differentSchema, differentModule, differentRevision, unattributed]) {
+    const step = defineStep({
+      id: "passthrough",
+      inputs: { original: conflict },
+      outputs: {},
+      run: () => ({}),
+    });
+    assert.throws(
+      () => compileWorkflow({ inputs: { original: base }, outputs: {}, steps: [step] }),
+      /duplicate artifact declaration quote\.original/,
+    );
+  }
+
+  for (const badLabel of ["", "   ", "../escape", "bad..id", "has space", "bad\nline", "a".repeat(161), 42]) {
+    assert.throws(
+      () => new ArtifactDefinition("quote.bad", quoteSchema, { moduleId: badLabel as never }),
+      TypeError,
+    );
+    assert.throws(
+      () => defineArtifact("quote.bad", quoteSchema, { moduleRevision: badLabel as never }),
+      TypeError,
+    );
+    assert.throws(
+      () => new StepDefinition({
+        id: "bad-step",
+        inputs: {},
+        outputs: {},
+        run: () => ({}),
+        moduleId: badLabel as never,
+      }),
+      TypeError,
+    );
+    assert.throws(
+      () => compileWorkflow({
+        inputs: {},
+        outputs: {},
+        steps: [],
+        moduleRevision: badLabel as never,
+      }),
+      TypeError,
+    );
+  }
+
+  assert.throws(
+    () => new ArtifactDefinition("quote.extra", quoteSchema, { moduleId: "@acme/quotes", extra: "nope" } as never),
+    TypeError,
+  );
+  assert.throws(
+    () => compileWorkflow({
+      inputs: {},
+      outputs: {},
+      steps: [defineStep({ id: "s", inputs: {}, outputs: {}, run: () => ({}), moduleId: "../bad" })],
+    }),
+    TypeError,
+  );
 });

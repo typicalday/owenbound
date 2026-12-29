@@ -43,6 +43,10 @@ function permits(file, specifier, typeOnly) {
     return target.startsWith('src/adapters/r2/') || target === 'src/recording/format.ts' ||
       typeOnly && target === 'src/recording/types.ts';
   }
+  if (file.startsWith('src/verification/')) {
+    return (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      (target.startsWith('src/verification/') || target.startsWith('src/core/'));
+  }
   if (file.startsWith('packages/inspect/filesystem/')) {
     return target.startsWith('packages/inspect/filesystem/') ||
       ['node:fs', 'node:fs/promises', 'node:crypto', 'node:path', '@typicalday/owenflow/recording/format'].includes(target) ||
@@ -103,10 +107,14 @@ export function runtimeBoundaryFindings(file, text) {
   return findings;
 }
 
+export function runtimeBoundaryFiles(root) {
+  return globSync(['src/core/**/*.ts', 'src/recording/**/*.ts', 'src/adapters/**/*.ts',
+    'src/verification/**/*.ts', 'packages/inspect/**/*.{mjs,mts}'], { cwd: root, exclude: ['packages/inspect/test/**'] });
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const files = globSync(['src/core/**/*.ts', 'src/recording/**/*.ts', 'src/adapters/**/*.ts',
-    'packages/inspect/**/*.{mjs,mts}'], { cwd: root, exclude: ['packages/inspect/test/**'] });
+  const files = runtimeBoundaryFiles(root);
   const findings = [
     ...repositoryLayoutFindings(repositoryFiles(root)),
     ...files.flatMap((file) => runtimeBoundaryFindings(file, readFileSync(join(root, file), 'utf8'))),

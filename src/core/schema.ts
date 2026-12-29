@@ -32,6 +32,7 @@ const keywords: Record<string, Schema | boolean> = {
   __absolute_ref__: false,
   __absolute_recursive_ref__: false,
   type: { anyOf: [typeName, { type: "array", minItems: 1, uniqueItems: true, items: typeName }] },
+  const: true,
   enum: { type: "array" },
   allOf: schemaArray,
   anyOf: schemaArray,
@@ -70,6 +71,7 @@ const keywords: Record<string, Schema | boolean> = {
   multipleOf: { type: "number", exclusiveMinimum: 0 },
   title: { type: "string" },
   description: { type: "string" },
+  default: true,
   deprecated: { type: "boolean" },
   readOnly: { type: "boolean" },
   writeOnly: { type: "boolean" },
@@ -79,9 +81,9 @@ const keywords: Record<string, Schema | boolean> = {
   contentSchema: subschema,
 };
 
-const meta = new Validator({ type: ["object", "boolean"], properties: keywords }, draft, false);
+const meta = new Validator({ type: ["object", "boolean"], properties: keywords, additionalProperties: false }, draft, false);
 
-function discardUnknownAnnotations(schema: Schema | boolean): void {
+function normalizeReferences(schema: Schema | boolean): void {
   if (typeof schema === "boolean") return;
   if (schema.$ref !== undefined) {
     const separator = schema.$ref.indexOf("#");
@@ -92,15 +94,10 @@ function discardUnknownAnnotations(schema: Schema | boolean): void {
     }
   }
   for (const [key, value] of Object.entries(schema)) {
-    if (!Object.hasOwn(keywords, key) && key !== "default" && key !== "const") {
-      // Unknown keywords are annotations. Prevent cfworker from indexing annotation data as schemas.
-      delete schema[key];
-      continue;
-    }
     const definition = keywords[key];
-    if (definition === subschema) discardUnknownAnnotations(value);
-    if (definition === schemaMap) Object.values(value as Record<string, Schema | boolean>).forEach(discardUnknownAnnotations);
-    if (definition === schemaArray) (value as (Schema | boolean)[]).forEach(discardUnknownAnnotations);
+    if (definition === subschema) normalizeReferences(value);
+    if (definition === schemaMap) Object.values(value as Record<string, Schema | boolean>).forEach(normalizeReferences);
+    if (definition === schemaArray) (value as (Schema | boolean)[]).forEach(normalizeReferences);
   }
 }
 
@@ -117,7 +114,7 @@ export function compileSchema(value: unknown, context: string): Validator {
     if (!result.valid) {
       throw new Error(describeFailure(result));
     }
-    discardUnknownAnnotations(schema);
+    normalizeReferences(schema);
     const lookup = dereference(schema);
     const visited = new Set<Schema>();
     const active = new Set<Schema>();
