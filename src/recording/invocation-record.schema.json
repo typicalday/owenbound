@@ -14,6 +14,7 @@
     "workflowRevision": {"$ref": "#/$defs/staticLabel"},
     "graph": {"$ref": "#/$defs/graph"},
     "policy": {"$ref": "#/$defs/policy"},
+    "metadata": {"$ref": "#/$defs/metadata"},
     "runId": {
       "anyOf": [
         {"$ref": "#/$defs/uuid"},
@@ -87,6 +88,26 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9/][A-Za-z0-9._:/ {}-]{0,159}$"
     },
+    "moduleLabel": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9@][A-Za-z0-9._:/@+-]{0,159}$",
+      "not": {"pattern": "\\.\\."}
+    },
+    "metadata": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {"type": "string", "maxLength": 256},
+          {"type": "number"},
+          {"type": "boolean"}
+        ]
+      }
+    },
     "uuid": {
       "type": "string",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
@@ -109,6 +130,8 @@
       "type": "object",
       "properties": {
         "id": {"$ref": "#/$defs/identifier"},
+        "moduleId": {"$ref": "#/$defs/moduleLabel"},
+        "moduleRevision": {"$ref": "#/$defs/moduleLabel"},
         "inputs": {
           "type": "array",
           "items": {"$ref": "#/$defs/identifier"}
@@ -132,6 +155,8 @@
     "graph": {
       "type": "object",
       "properties": {
+        "moduleId": {"$ref": "#/$defs/moduleLabel"},
+        "moduleRevision": {"$ref": "#/$defs/moduleLabel"},
         "artifacts": {
           "type": "array",
           "items": {"$ref": "#/$defs/identifier"},

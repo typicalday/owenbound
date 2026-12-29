@@ -1,8 +1,9 @@
 import type { Validator } from "@cfworker/json-schema";
 import type { InvocationRecorder } from "../recording/types.ts";
 import type { ArtifactMap, ArtifactValues, DeepReadonly, JsonSchema } from "./artifact.ts";
+import { readDeclarationModule } from "./declaration.ts";
 import type { DeclarationKind } from "./declaration.ts";
-import { dataEntries, snapshotJson } from "./json.ts";
+import { canonicalJson, dataEntries, snapshotJson } from "./json.ts";
 import { recordingHooks } from "./recording-hook.ts";
 import { compileSchema, validateArtifact } from "./schema.ts";
 import type { ArtifactSource, TraceArtifact, TraceEvent } from "./trace.ts";
@@ -13,6 +14,8 @@ type ErasedStep = {
   readonly id: string;
   readonly inputs: ArtifactMap;
   readonly outputs: ArtifactMap;
+  readonly moduleId?: string;
+  readonly moduleRevision?: string;
   readonly run: (context: never) => unknown;
 };
 
@@ -24,6 +27,9 @@ interface CompiledArtifact {
   readonly name: string;
   readonly validator: Validator;
   readonly schema: JsonSchema;
+  readonly canonicalSchema: string;
+  readonly moduleId?: string;
+  readonly moduleRevision?: string;
 }
 
 interface CompiledStep {
@@ -32,14 +38,23 @@ interface CompiledStep {
   readonly outputs: Ports;
   readonly run: ErasedStep["run"];
   readonly dependencies: readonly string[];
+  readonly moduleId?: string;
+  readonly moduleRevision?: string;
 }
 
 interface Graph {
+  readonly moduleId?: string;
+  readonly moduleRevision?: string;
   readonly inputs: Ports;
   readonly outputs: Ports;
   readonly steps: readonly CompiledStep[];
   readonly producers: ReadonlyMap<string, string | null>;
   readonly contracts: WorkflowDescription["contracts"];
+}
+
+export interface RuntimeClock {
+  /** Monotonic time in milliseconds used to compute elapsed, wait, and duration times. */
+  readonly now: () => number;
 }
 
 declare const workflowTypes: unique symbol;
@@ -52,13 +67,20 @@ const graphs = new WeakMap<object, Graph>();
 
 function definitionFields(
   definition: unknown,
-  expected: readonly string[],
+  required: readonly string[],
   context: string,
   declaration?: DeclarationKind,
+  optional: readonly string[] = [],
 ): Map<string, unknown> {
   const fields = new Map(dataEntries(definition, context, declaration));
-  if (fields.size !== expected.length || expected.some((key) => !fields.has(key))) {
-    throw new TypeError(`${context} must declare ${expected.join(", ")}`);
+  const allowed = new Set([...required, ...optional]);
+  for (const key of fields.keys()) {
+    if (!allowed.has(key)) {
+      throw new TypeError(`${context} must declare ${required.join(", ")}`);
+    }
+  }
+  if (required.some((key) => !fields.has(key))) {
+    throw new TypeError(`${context} must declare ${required.join(", ")}`);
   }
   return fields;
 }
@@ -75,25 +97,55 @@ export function compileWorkflow<const Inputs extends ArtifactMap, const Outputs 
     readonly inputs: Inputs;
     readonly outputs: Outputs;
     readonly steps: readonly ErasedStep[];
+    readonly moduleId?: string;
+    readonly moduleRevision?: string;
   },
 ): CompiledWorkflow<Inputs, Outputs> {
-  const fields = definitionFields(definition, ["inputs", "outputs", "steps"], "workflow");
+  const fields = definitionFields(
+    definition,
+    ["inputs", "outputs", "steps"],
+    "workflow",
+    undefined,
+    ["moduleId", "moduleRevision"],
+  );
+  const workflowModule = readDeclarationModule(fields, "workflow");
   const artifacts = new Map<string, { declaration: unknown; artifact: CompiledArtifact }>();
   function compilePorts(ports: unknown, context: string): Ports {
     const names = new Set<string>();
     return Object.freeze(Object.fromEntries(dataEntries(ports, context).map(([key, declaration]) => {
       const port = identifier(key, `${context} port`);
-      const fields = definitionFields(declaration, ["name", "schema"], `${context}.${port}`, "artifact");
+      const fields = definitionFields(
+        declaration,
+        ["name", "schema"],
+        `${context}.${port}`,
+        "artifact",
+        ["moduleId", "moduleRevision"],
+      );
       const name = identifier(fields.get("name"), `${context}.${port} artifact name`);
+      const artifactModule = readDeclarationModule(fields, `${context}.${port}`);
       if (names.has(name)) throw new Error(`${context} lists artifact ${name} more than once`);
       names.add(name);
       const existing = artifacts.get(name);
       if (existing) {
-        if (existing.declaration !== declaration) throw new Error(`duplicate artifact declaration ${name}`);
+        if (existing.declaration === declaration) return [port, existing.artifact];
+        const schema = snapshotJson(fields.get("schema"), `artifact ${name} schema`) as JsonSchema;
+        if (
+          existing.artifact.canonicalSchema !== canonicalJson(schema) ||
+          existing.artifact.moduleId !== artifactModule.moduleId ||
+          existing.artifact.moduleRevision !== artifactModule.moduleRevision
+        ) {
+          throw new Error(`duplicate artifact declaration ${name}`);
+        }
         return [port, existing.artifact];
       }
       const schema = snapshotJson(fields.get("schema"), `artifact ${name} schema`) as JsonSchema;
-      const artifact = { name, schema, validator: compileSchema(schema, `artifact ${name}`) };
+      const artifact: CompiledArtifact = {
+        name,
+        schema,
+        canonicalSchema: canonicalJson(schema),
+        validator: compileSchema(schema, `artifact ${name}`),
+        ...artifactModule,
+      };
       artifacts.set(name, { declaration, artifact });
       return [port, artifact];
     })));
@@ -108,9 +160,16 @@ export function compileWorkflow<const Inputs extends ArtifactMap, const Outputs 
   Object.values(inputs).forEach(({ name }) => producers.set(name, null));
 
   for (const rawStep of rawSteps) {
-    const step = definitionFields(rawStep, ["id", "inputs", "outputs", "run"], "workflow step", "step");
+    const step = definitionFields(
+      rawStep,
+      ["id", "inputs", "outputs", "run"],
+      "workflow step",
+      "step",
+      ["moduleId", "moduleRevision"],
+    );
     const id = identifier(step.get("id"), "step ID");
     if (steps.has(id)) throw new Error(`duplicate step ID ${id}`);
+    const stepModule = readDeclarationModule(step, `step ${id}`);
     const run = step.get("run");
     if (typeof run !== "function") throw new TypeError(`step ${id} must declare a run function`);
     const inputs = compilePorts(step.get("inputs"), `step ${id} inputs`);
@@ -119,7 +178,7 @@ export function compileWorkflow<const Inputs extends ArtifactMap, const Outputs 
       if (producers.has(name)) throw new Error(`duplicate producer for artifact ${name}`);
       producers.set(name, id);
     }
-    steps.set(id, { id, inputs, outputs, run: run as ErasedStep["run"] });
+    steps.set(id, { id, inputs, outputs, run: run as ErasedStep["run"], ...stepModule });
   }
 
   function producer(name: string, context: string): string | null {
@@ -149,9 +208,14 @@ export function compileWorkflow<const Inputs extends ArtifactMap, const Outputs 
 
   const workflow = Object.freeze({}) as CompiledWorkflow<Inputs, Outputs>;
   const contracts = Object.freeze([...artifacts].map(([name, { artifact }]) =>
-    Object.freeze({ artifact: name, schema: artifact.schema }),
+    Object.freeze({
+      artifact: name,
+      schema: artifact.schema,
+      ...(artifact.moduleId !== undefined ? { moduleId: artifact.moduleId } : {}),
+      ...(artifact.moduleRevision !== undefined ? { moduleRevision: artifact.moduleRevision } : {}),
+    }),
   ));
-  graphs.set(workflow, { inputs, outputs, steps: ordered, producers, contracts });
+  graphs.set(workflow, { ...workflowModule, inputs, outputs, steps: ordered, producers, contracts });
   return workflow;
 }
 
@@ -161,12 +225,21 @@ export interface WorkflowBinding {
 }
 
 export interface WorkflowDescription {
+  readonly moduleId?: string;
+  readonly moduleRevision?: string;
   readonly artifacts: readonly string[];
-  readonly contracts: readonly { readonly artifact: string; readonly schema: JsonSchema }[];
+  readonly contracts: readonly {
+    readonly artifact: string;
+    readonly schema: JsonSchema;
+    readonly moduleId?: string;
+    readonly moduleRevision?: string;
+  }[];
   readonly inputBindings: readonly WorkflowBinding[];
   readonly outputBindings: readonly WorkflowBinding[];
   readonly steps: readonly {
     readonly id: string;
+    readonly moduleId?: string;
+    readonly moduleRevision?: string;
     readonly inputs: readonly string[];
     readonly outputs: readonly string[];
     readonly inputBindings: readonly WorkflowBinding[];
@@ -188,12 +261,16 @@ export function describeWorkflow<Inputs extends ArtifactMap, Outputs extends Art
     return Object.freeze(Object.entries(ports).map(([port, { name }]) => Object.freeze({ port, artifact: name })));
   }
   return Object.freeze({
+    ...(graph.moduleId !== undefined ? { moduleId: graph.moduleId } : {}),
+    ...(graph.moduleRevision !== undefined ? { moduleRevision: graph.moduleRevision } : {}),
     artifacts: Object.freeze([...graph.producers.keys()]),
     contracts: graph.contracts,
     inputBindings: bindings(graph.inputs),
     outputBindings: bindings(graph.outputs),
-    steps: Object.freeze(graph.steps.map(({ id, inputs, outputs }) => Object.freeze({
+    steps: Object.freeze(graph.steps.map(({ id, moduleId, moduleRevision, inputs, outputs }) => Object.freeze({
       id,
+      ...(moduleId !== undefined ? { moduleId } : {}),
+      ...(moduleRevision !== undefined ? { moduleRevision } : {}),
       inputs: Object.freeze(Object.values(inputs).map(({ name }) => name)),
       outputs: Object.freeze(Object.values(outputs).map(({ name }) => name)),
       inputBindings: bindings(inputs),
@@ -233,6 +310,37 @@ function validatedPorts(ports: Ports, data: unknown, context: string): [string, 
   });
 }
 
+function resolveClock(clock: RuntimeClock | (() => number) | undefined): () => number {
+  if (clock === undefined) return () => performance.now();
+  const read = typeof clock === "function"
+    ? clock
+    : clock !== null && typeof clock === "object" && typeof clock.now === "function"
+      ? () => clock.now()
+      : undefined;
+  if (read === undefined) {
+    throw new TypeError("runWorkflow clock must be a function or an object with a now() method");
+  }
+  return () => {
+    const value = read();
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new TypeError("runWorkflow clock must return a finite number");
+    }
+    return value;
+  };
+}
+
+function resolveRunId(createRunId: (() => string) | undefined): string {
+  if (createRunId === undefined) return crypto.randomUUID();
+  if (typeof createRunId !== "function") {
+    throw new TypeError("runWorkflow createRunId must be a function");
+  }
+  const runId = createRunId();
+  if (typeof runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(runId)) {
+    throw new TypeError("runWorkflow createRunId must return a nonempty static run ID");
+  }
+  return runId;
+}
+
 export async function runWorkflow<Inputs extends ArtifactMap, Outputs extends ArtifactMap>(
   workflow: CompiledWorkflow<Inputs, Outputs>,
   request: {
@@ -242,19 +350,24 @@ export async function runWorkflow<Inputs extends ArtifactMap, Outputs extends Ar
     readonly recording?: InvocationRecorder;
     /** Receive each frozen trace event as it is recorded. Observer failures do not stop the run. */
     readonly onTrace?: (event: TraceEvent) => void | PromiseLike<void>;
+    /** Monotonic clock in milliseconds. Defaults to `performance.now()`. */
+    readonly clock?: RuntimeClock | (() => number);
+    /** Run identifier factory. Defaults to `crypto.randomUUID()`. */
+    readonly createRunId?: () => string;
   },
 ): Promise<{
   readonly runId: string;
   readonly outputs: DeepReadonly<ArtifactValues<Outputs>>;
   readonly trace: readonly TraceEvent[];
 }> {
-  const startedAt = performance.now();
   const graph = getGraph(workflow);
-  const runId = crypto.randomUUID();
+  const readNow = resolveClock(request.clock);
+  const runId = resolveRunId(request.createRunId);
   const recording = request.recording === undefined ? undefined : recordingHooks.get(request.recording);
   if (request.recording !== undefined && recording === undefined) {
     throw new TypeError("expected an invocation recorder");
   }
+  const startedAt = readNow();
   recording?.start(workflow, runId);
   const controller = new AbortController();
   const trace: TraceEvent[] = [];
@@ -275,7 +388,7 @@ export async function runWorkflow<Inputs extends ArtifactMap, Outputs extends Ar
   }
 
   function record(step: CompiledStep, status: TraceEvent["status"]): boolean {
-    const elapsedMs = Math.max(trace.at(-1)?.elapsedMs ?? 0, performance.now() - startedAt);
+    const elapsedMs = Math.max(trace.at(-1)?.elapsedMs ?? 0, readNow() - startedAt);
     const previous = states.get(step.id);
     const event: TraceEvent = Object.freeze({
       runId,
@@ -323,6 +436,7 @@ export async function runWorkflow<Inputs extends ArtifactMap, Outputs extends Ar
   }
 
   if (request.signal?.aborted) {
+    controller.abort();
     throw failure("aborted", "workflow aborted", request.signal.reason);
   }
 
@@ -331,6 +445,7 @@ export async function runWorkflow<Inputs extends ArtifactMap, Outputs extends Ar
       artifacts.set(name, value);
     }
   } catch (cause) {
+    controller.abort();
     throw failure("input", "invalid workflow inputs", cause);
   }
 
@@ -351,9 +466,9 @@ export async function runWorkflow<Inputs extends ArtifactMap, Outputs extends Ar
     if (stopping) return;
     // A trace observer can abort while terminal events are being recorded.
     stopping = true;
+    controller.abort();
     if (failedStep !== undefined) record(failedStep, "failed");
     const error = failure(phase, message, cause);
-    controller.abort();
     rejectRun(error);
   }
   const onAbort = (): void => stop("aborted", "workflow aborted", request.signal?.reason);

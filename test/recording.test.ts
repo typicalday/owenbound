@@ -326,3 +326,160 @@ test("rejects records with spliced run events, substituted outcomes, invalid pro
   ];
   for (const invalid of invalidRecords) assert.throws(() => decodeInvocationRecord(invalid), /invalid Owenflow invocation record/);
 });
+
+test("supports injected clock, createInvocationId, and additive optional v1 metadata", async () => {
+  const workflowWithModules = compileWorkflow({
+    moduleId: "@acme/orders/workflow",
+    moduleRevision: "1.2.3+sha.0f9e630",
+    inputs: { seed },
+    outputs: { receipt: result },
+    steps: [defineStep({
+      ...finish,
+      moduleId: "@acme/orders/steps/finish",
+      moduleRevision: "1.2.3",
+    })],
+  });
+  const invocationId = "11111111-1111-4111-8111-111111111111";
+  const runId = "22222222-2222-4222-8222-222222222222";
+  const startedAtMs = Date.parse("2026-10-01T15:00:00.000Z");
+  const metadataInput = {
+    environment: "production",
+    region: "us-east-1",
+    attempt: 2,
+    dryRun: false,
+  };
+
+  async function runDeterministic() {
+    let nowMs = 1000;
+    const clock = {
+      now: () => (nowMs += 5),
+      dateNow: () => startedAtMs,
+    };
+    const mutableMetadata = { ...metadataInput };
+    const recorder = createInvocationRecorder({
+      ...identity,
+      workflow: workflowWithModules,
+      clock,
+      createInvocationId: () => invocationId,
+      metadata: mutableMetadata,
+    });
+    mutableMetadata.environment = "mutated-after-create";
+    await runWorkflow(workflowWithModules, {
+      inputs,
+      recording: recorder,
+      clock,
+      createRunId: () => runId,
+    });
+    return recorder.finish({
+      status: "succeeded",
+      transport: { kind: "http", status: 201 },
+      outputs: [{ port: "receipt", transport: "body" }],
+    });
+  }
+
+  const first = await runDeterministic();
+  const second = await runDeterministic();
+  assert.deepEqual(first, second);
+  assert.equal(first.schemaVersion, 1);
+  assert.equal(first.invocationId, invocationId);
+  assert.equal(first.runId, runId);
+  assert.equal(first.startedAt, "2026-10-01T15:00:00.000Z");
+  assert.deepEqual(first.metadata, metadataInput);
+  assert.ok(Object.isFrozen(first.metadata));
+  assert.equal(first.graph.moduleId, "@acme/orders/workflow");
+  assert.equal(first.graph.moduleRevision, "1.2.3+sha.0f9e630");
+  assert.equal(first.graph.steps[0]?.moduleId, "@acme/orders/steps/finish");
+  assert.equal(first.graph.steps[0]?.moduleRevision, "1.2.3");
+  const decoded = decodeInvocationRecord(JSON.parse(JSON.stringify(first)));
+  assert.deepEqual(decoded, first);
+
+  // Backward compatibility: omitting optional metadata and module fields omits those keys from the v1 record.
+  const plainRecorder = createInvocationRecorder({ ...identity, workflow });
+  await runWorkflow(workflow, { inputs, recording: plainRecorder });
+  const plain = plainRecorder.finish({ status: "succeeded", outputs: [] });
+  assert.equal("metadata" in plain, false);
+  assert.equal("moduleId" in plain.graph, false);
+  assert.equal("moduleRevision" in plain.graph, false);
+  assert.equal("moduleId" in plain.graph.steps[0]!, false);
+  assert.deepEqual(decodeInvocationRecord(goldenRecording), goldenRecording);
+});
+
+test("rejects invalid recording clocks, IDs, and metadata at creation and decode time", async () => {
+  for (const badClock of [
+    123,
+    {},
+    { now: () => Number.NaN },
+    { now: () => 0, dateNow: "bad" },
+    { now: () => 0, dateNow: () => Number.POSITIVE_INFINITY },
+    { now: () => 0, dateNow: () => 1e20 },
+  ]) {
+    assert.throws(() => createInvocationRecorder({ ...identity, workflow, clock: badClock as never }), TypeError);
+  }
+
+  for (const badId of [
+    "not-a-function",
+    () => "not-a-uuid",
+    () => "11111111-1111-1111-8111-111111111111", // version nibble is not 4
+    () => "11111111-1111-4111-8111-11111111111A", // uppercase
+  ]) {
+    assert.throws(() => createInvocationRecorder({ ...identity, workflow, createInvocationId: badId as never }), TypeError);
+  }
+
+  const sameUuid = "33333333-3333-4333-8333-333333333333";
+  const recorderForBadRunId = createInvocationRecorder({
+    ...identity,
+    workflow,
+    createInvocationId: () => sameUuid,
+  });
+  await assert.rejects(
+    runWorkflow(workflow, { inputs, recording: recorderForBadRunId, createRunId: () => "run-not-a-uuid" }),
+    /UUID v4/,
+  );
+  await assert.rejects(
+    runWorkflow(workflow, { inputs, recording: recorderForBadRunId, createRunId: () => sameUuid }),
+    /distinct lowercase UUID v4/,
+  );
+  // Failed start leaves the recorder usable for decode-failure finalization.
+  const abortedBeforeStart = recorderForBadRunId.finish({ status: "failed", phase: "decode" });
+  assert.equal(abortedBeforeStart.runId, null);
+  assert.deepEqual(decodeInvocationRecord(abortedBeforeStart), abortedBeforeStart);
+
+  const tooManyMetadata = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`k${i}`, i]));
+  for (const badMetadata of [
+    null,
+    ["not-an-object"],
+    { nested: { disallowed: true } },
+    { list: ["disallowed"] },
+    { nullable: null },
+    { badNumber: Number.NaN },
+    { "1invalid": "x" },
+    { "": "x" },
+    { oversized: "x".repeat(257) },
+    tooManyMetadata,
+    { get lazy() { return "getter"; } },
+  ]) {
+    assert.throws(
+      () => createInvocationRecorder({ ...identity, workflow, metadata: badMetadata as never }),
+      TypeError,
+    );
+  }
+
+  for (const invalidRecord of [
+    { ...goldenRecording, extraTopLevel: true },
+    { ...goldenRecording, metadata: { nested: { a: 1 } } },
+    { ...goldenRecording, metadata: { "1bad": "v" } },
+    { ...goldenRecording, metadata: { huge: "x".repeat(257) } },
+    { ...goldenRecording, metadata: tooManyMetadata },
+    { ...goldenRecording, graph: { ...goldenRecording.graph, moduleId: "../escape" } },
+    { ...goldenRecording, graph: { ...goldenRecording.graph, moduleRevision: "has space" } },
+    {
+      ...goldenRecording,
+      graph: {
+        ...goldenRecording.graph,
+        steps: goldenRecording.graph.steps.map((step) => ({ ...step, moduleId: "../bad" })),
+      },
+    },
+  ]) {
+    assert.throws(() => decodeInvocationRecord(invalidRecord), /invalid Owenflow invocation record/);
+  }
+});

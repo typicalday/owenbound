@@ -549,3 +549,183 @@ test("delivers only skipped events on input refusal, even if the observer aborts
     return true;
   });
 });
+
+test("accepts supported Draft 2020-12 keywords including const/default and rejects unknown keywords", async () => {
+  const validSchema = {
+    type: "object",
+    title: "Config",
+    description: "Validates recognized keywords and arbitrary data inside const/default",
+    default: { arbitraryDataKey: true, nested: { minLen: 1 } },
+    examples: [{ mode: "strict", extraAnnotationData: 42 }],
+    properties: {
+      mode: { const: "strict" },
+      preset: { const: { arbitraryConstKey: "ok" } },
+      note: { type: "string", readOnly: true, writeOnly: false, deprecated: false },
+    },
+    required: ["mode"],
+    additionalProperties: false,
+  } as const;
+  const config = defineArtifact("config", validSchema);
+  const workflow = compileWorkflow({ inputs: { config }, outputs: { config }, steps: [] });
+  const input = { config: { mode: "strict", preset: { arbitraryConstKey: "ok" }, note: "hello" } };
+  assert.deepEqual((await runWorkflow(workflow, { inputs: input })).outputs, input);
+
+  for (const invalidSchema of [
+    { type: "string", minLen: 1 },
+    { type: "object", propertes: { a: { type: "string" } } },
+    { type: "object", properties: { a: { type: "string" } }, requried: ["a"] },
+    { type: "object", properties: { nested: { type: "number", min: 0 } } },
+    { type: "array", items: { type: "string", customExtension: true } },
+    { $defs: { item: { type: "string", xMeta: "nope" } }, $ref: "#/$defs/item" },
+    { allOf: [{ type: "string" }, { unknownKeyword: 123 }] },
+  ]) {
+    const bad = defineArtifact("bad", invalidSchema as never);
+    assert.throws(() => compileWorkflow({ inputs: { bad }, outputs: {}, steps: [] }), /artifact bad has an invalid schema/);
+  }
+});
+
+test("supports injected clock and createRunId in runWorkflow and rejects invalid factories", async () => {
+  const ticks = [100, 105, 117, 115, 140];
+  let index = 0;
+  const workflow = compileWorkflow(definition);
+  const result = await runWorkflow(workflow, {
+    inputs: { initial: 4 },
+    clock: { now: () => ticks[index++]! },
+    createRunId: () => "run-deterministic:001",
+  });
+  assert.equal(result.runId, "run-deterministic:001");
+  assert.deepEqual(result.outputs, { result: 10 });
+  assert.deepEqual(result.trace.map(({ stepId, status, elapsedMs, waitMs, durationMs }) => ({
+    stepId, status, elapsedMs, waitMs, durationMs,
+  })), [
+    { stepId: "increment", status: "started", elapsedMs: 5, waitMs: 5, durationMs: null },
+    { stepId: "increment", status: "succeeded", elapsedMs: 17, waitMs: 5, durationMs: 12 },
+    // Backwards clock tick (115 -> 15ms) is clamped monotonically to previous elapsedMs (17).
+    { stepId: "double", status: "started", elapsedMs: 17, waitMs: 17, durationMs: null },
+    { stepId: "double", status: "succeeded", elapsedMs: 40, waitMs: 17, durationMs: 23 },
+  ]);
+  assert.equal(result.trace[0]?.inputs[0]?.artifactId, "run-deterministic:001/number/1");
+
+  let fnTick = 50;
+  const viaFn = await runWorkflow(workflow, {
+    inputs: { initial: 1 },
+    clock: () => (fnTick += 10),
+    createRunId: () => "run-fn-2",
+  });
+  assert.equal(viaFn.runId, "run-fn-2");
+  assert.deepEqual(viaFn.trace.map(({ elapsedMs }) => elapsedMs), [10, 20, 30, 40]);
+
+  for (const badClock of [
+    123,
+    {},
+    null,
+    () => Number.NaN,
+    () => Number.POSITIVE_INFINITY,
+    { now: () => "10" },
+  ]) {
+    await assert.rejects(
+      runWorkflow(workflow, { inputs: { initial: 1 }, clock: badClock as never }),
+      TypeError,
+    );
+  }
+  for (const badCreateRunId of [
+    "not-a-function",
+    () => "",
+    () => "   ",
+    () => "run/with/slash",
+    () => "../escape",
+    () => 42,
+  ]) {
+    await assert.rejects(
+      runWorkflow(workflow, { inputs: { initial: 1 }, createRunId: badCreateRunId as never }),
+      TypeError,
+    );
+  }
+});
+
+test("aborts step signals with a masked AbortError before emitting terminal trace events", async () => {
+  const order: string[] = [];
+  let siblingSignal: AbortSignal | undefined;
+  let siblingReason: unknown;
+  const sibling = defineStep({
+    id: "sibling",
+    inputs: {},
+    outputs: {},
+    run: ({ signal }) => {
+      siblingSignal = signal;
+      return new Promise<Record<string, never>>((resolve) => {
+        signal.addEventListener("abort", () => {
+          order.push("sibling:abort");
+          siblingReason = signal.reason;
+          resolve({});
+        }, { once: true });
+      });
+    },
+  });
+  const failing = defineStep({
+    ...increment,
+    run: () => { throw new Error("secret-step-failure"); },
+  });
+  const workflow = compileWorkflow({ ...definition, steps: [sibling, failing, double] });
+  await assert.rejects(runWorkflow(workflow, {
+    inputs: { initial: 2 },
+    onTrace(event) {
+      if (event.status === "failed" || event.status === "cancelled" || event.status === "skipped") {
+        order.push(`trace:${event.stepId}:${event.status}:aborted=${String(siblingSignal?.aborted)}`);
+      }
+    },
+  }), (error) => {
+    assert.ok(error instanceof WorkflowRunError && error.phase === "step");
+    assert.ok(!JSON.stringify(error.trace).includes("secret-step-failure"));
+    return true;
+  });
+  assert.deepEqual(order, [
+    "sibling:abort",
+    "trace:increment:failed:aborted=true",
+    "trace:sibling:cancelled:aborted=true",
+    "trace:double:skipped:aborted=true",
+  ]);
+  assert.ok(siblingReason instanceof DOMException);
+  assert.equal(siblingReason.name, "AbortError");
+  assert.ok(!siblingReason.message.includes("secret-step-failure"));
+
+  const abortOrder: string[] = [];
+  const external = new AbortController();
+  let runningSignal: AbortSignal | undefined;
+  let runningReason: unknown;
+  const running = defineStep({
+    ...increment,
+    run: ({ signal }) => {
+      runningSignal = signal;
+      signal.addEventListener("abort", () => {
+        abortOrder.push("increment:abort");
+        runningReason = signal.reason;
+      }, { once: true });
+      external.abort("secret-cancel-reason");
+      return new Promise<never>(() => {});
+    },
+  });
+  const abortWorkflow = compileWorkflow({ ...definition, steps: [running, double] });
+  await assert.rejects(runWorkflow(abortWorkflow, {
+    inputs: { initial: 2 },
+    signal: external.signal,
+    onTrace(event) {
+      if (event.status === "cancelled" || event.status === "skipped") {
+        abortOrder.push(`trace:${event.stepId}:${event.status}:aborted=${String(runningSignal?.aborted)}`);
+      }
+    },
+  }), (error) => {
+    assert.ok(error instanceof WorkflowRunError && error.phase === "aborted");
+    assert.equal(error.cause, "secret-cancel-reason");
+    assert.ok(!JSON.stringify(error.trace).includes("secret-cancel-reason"));
+    return true;
+  });
+  assert.deepEqual(abortOrder, [
+    "increment:abort",
+    "trace:increment:cancelled:aborted=true",
+    "trace:double:skipped:aborted=true",
+  ]);
+  assert.ok(runningReason instanceof DOMException);
+  assert.equal(runningReason.name, "AbortError");
+  assert.ok(!runningReason.message.includes("secret-cancel-reason"));
+});

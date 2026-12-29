@@ -1,4 +1,5 @@
 import type { ArtifactMap, JsonValue } from "../core/artifact.ts";
+import { snapshotJson } from "../core/json.ts";
 import { recordingHooks } from "../core/recording-hook.ts";
 import type { WorkflowRecordingResult } from "../core/recording-hook.ts";
 import type { TraceArtifact, TraceEvent } from "../core/trace.ts";
@@ -7,17 +8,106 @@ import type { CompiledWorkflow, WorkflowBinding, WorkflowDescription } from "../
 import { createCapture } from "./capture.ts";
 import type {
   InvocationEvent, InvocationOutcome, InvocationRecord, InvocationRecorder, RecordedBinding, RecordedGraph,
-  RecordedOccurrence, RecordedOutcome, RecordedStepTrace, RecordingPolicy, TransportResult,
+  RecordedOccurrence, RecordedOutcome, RecordedStepTrace, RecordingClock, RecordingMetadata, RecordingPolicy,
+  TransportResult,
 } from "./types.ts";
 
 export { DEFAULT_CAPTURE_BYTES, MAX_CAPTURE_BYTES } from "./capture.ts";
 export type * from "./types.ts";
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const metadataKeyPattern = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const maxMetadataEntries = 32;
+const maxMetadataStringLength = 256;
 
 function identifier(value: unknown, field: string): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9/][A-Za-z0-9._:/ {}-]{0,159}$/.test(value)) {
     throw new TypeError(`recording ${field} must be a static label`);
   }
   return value;
+}
+
+function resolveClock(clock: RecordingClock | (() => number) | undefined): {
+  readonly readNow: () => number;
+  readonly readStartedAt: () => string;
+} {
+  if (clock === undefined) {
+    return {
+      readNow: () => performance.now(),
+      readStartedAt: () => new Date().toISOString(),
+    };
+  }
+  const readRawNow = typeof clock === "function"
+    ? clock
+    : clock !== null && typeof clock === "object" && typeof clock.now === "function"
+      ? () => clock.now()
+      : undefined;
+  if (readRawNow === undefined) {
+    throw new TypeError("recording clock must be a function or an object with a now() method");
+  }
+  const rawDateNow = typeof clock === "object" && clock !== null ? clock.dateNow : undefined;
+  if (rawDateNow !== undefined && typeof rawDateNow !== "function") {
+    throw new TypeError("recording clock dateNow must be a function");
+  }
+  const readRawDateNow = rawDateNow === undefined ? undefined : () => (clock as RecordingClock).dateNow!();
+  return {
+    readNow() {
+      const value = readRawNow();
+      if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new TypeError("recording clock must return a finite number");
+      }
+      return value;
+    },
+    readStartedAt() {
+      if (readRawDateNow === undefined) return new Date().toISOString();
+      const epochMs = readRawDateNow();
+      if (typeof epochMs !== "number" || !Number.isFinite(epochMs)) {
+        throw new TypeError("recording clock dateNow must return a finite timestamp");
+      }
+      const date = new Date(epochMs);
+      if (Number.isNaN(date.getTime())) {
+        throw new TypeError("recording clock dateNow must return a valid date timestamp");
+      }
+      return date.toISOString();
+    },
+  };
+}
+
+function resolveInvocationId(createInvocationId: (() => string) | undefined): string {
+  if (createInvocationId === undefined) return crypto.randomUUID();
+  if (typeof createInvocationId !== "function") {
+    throw new TypeError("recording createInvocationId must be a function");
+  }
+  const id = createInvocationId();
+  if (typeof id !== "string" || !uuidPattern.test(id)) {
+    throw new TypeError("recording invocationId must be a lowercase UUID v4");
+  }
+  return id;
+}
+
+function readMetadata(metadata: RecordingMetadata | undefined): RecordingMetadata | undefined {
+  if (metadata === undefined) return undefined;
+  const copy = snapshotJson(metadata, "recording metadata");
+  if (copy === null || typeof copy !== "object" || Array.isArray(copy)) {
+    throw new TypeError("recording metadata must be a plain object");
+  }
+  const entries = Object.entries(copy);
+  if (entries.length > maxMetadataEntries) {
+    throw new TypeError(`recording metadata may declare at most ${maxMetadataEntries} entries`);
+  }
+  for (const [key, value] of entries) {
+    if (!metadataKeyPattern.test(key)) {
+      throw new TypeError(`recording metadata key ${key} must be a static identifier`);
+    }
+    if (typeof value === "string") {
+      if (value.length > maxMetadataStringLength) {
+        throw new TypeError(`recording metadata value for ${key} exceeds ${maxMetadataStringLength} characters`);
+      }
+    } else if (typeof value !== "number" && typeof value !== "boolean") {
+      throw new TypeError(`recording metadata value for ${key} must be a string, finite number, or boolean`);
+    }
+  }
+  return copy as RecordingMetadata;
 }
 
 function transportResult(result: TransportResult | undefined): { readonly transport?: TransportResult } {
@@ -41,11 +131,15 @@ function projectBindings(bindings: readonly WorkflowBinding[]): readonly Recorde
 
 function projectGraph(description: WorkflowDescription): RecordedGraph {
   return Object.freeze({
+    ...(description.moduleId !== undefined ? { moduleId: description.moduleId } : {}),
+    ...(description.moduleRevision !== undefined ? { moduleRevision: description.moduleRevision } : {}),
     artifacts: Object.freeze([...description.artifacts]),
     inputBindings: projectBindings(description.inputBindings),
     outputBindings: projectBindings(description.outputBindings),
     steps: Object.freeze(description.steps.map((step) => Object.freeze({
       id: step.id,
+      ...(step.moduleId !== undefined ? { moduleId: step.moduleId } : {}),
+      ...(step.moduleRevision !== undefined ? { moduleRevision: step.moduleRevision } : {}),
       inputs: Object.freeze([...step.inputs]),
       outputs: Object.freeze([...step.outputs]),
       inputBindings: projectBindings(step.inputBindings),
@@ -87,6 +181,9 @@ export function createInvocationRecorder<Inputs extends ArtifactMap, Outputs ext
   readonly workflowName: string;
   readonly workflowRevision: string;
   readonly policy?: RecordingPolicy;
+  readonly clock?: RecordingClock | (() => number);
+  readonly createInvocationId?: () => string;
+  readonly metadata?: RecordingMetadata;
 }): InvocationRecorder {
   const workflow = options.workflow;
   const graph = projectGraph(describeWorkflow(workflow));
@@ -94,9 +191,11 @@ export function createInvocationRecorder<Inputs extends ArtifactMap, Outputs ext
   const workflowName = identifier(options.workflowName, "workflow name");
   const workflowRevision = identifier(options.workflowRevision, "workflow revision");
   const { policy, capture } = createCapture(options.policy === undefined ? { mode: "metadata" } : options.policy, graph);
-  const invocationId = crypto.randomUUID();
-  const startedAt = new Date().toISOString();
-  const startTime = performance.now();
+  const metadata = readMetadata(options.metadata);
+  const { readNow, readStartedAt } = resolveClock(options.clock);
+  const invocationId = resolveInvocationId(options.createInvocationId);
+  const startedAt = readStartedAt();
+  const startTime = readNow();
   const events: InvocationEvent[] = [];
   const committed = new Map<string, string>();
   let record: InvocationRecord | undefined;
@@ -105,7 +204,7 @@ export function createInvocationRecorder<Inputs extends ArtifactMap, Outputs ext
   let runResult: WorkflowRecordingResult | undefined;
 
   function append(event: EventData): void {
-    const elapsedMs = Math.max(events.at(-1)?.elapsedMs ?? 0, performance.now() - startTime);
+    const elapsedMs = Math.max(events.at(-1)?.elapsedMs ?? 0, readNow() - startTime);
     events.push(Object.freeze({ ...event, seq: events.length + 1, elapsedMs }));
   }
 
@@ -144,6 +243,7 @@ export function createInvocationRecorder<Inputs extends ArtifactMap, Outputs ext
       append({ kind: "invocation-finished" });
       record = Object.freeze({
         schemaVersion: 1, invocationId, startedAt, entrypoint, workflowName, workflowRevision, graph, policy,
+        ...(metadata !== undefined ? { metadata } : {}),
         runId, events: Object.freeze(events), outcome: safeOutcome,
       });
       return record;
@@ -153,6 +253,9 @@ export function createInvocationRecorder<Inputs extends ArtifactMap, Outputs ext
     start(expected, id) {
       if (workflow !== expected || runId !== null || record !== undefined) {
         throw new TypeError("recording must be unused and created for this compiled workflow");
+      }
+      if (typeof id !== "string" || !uuidPattern.test(id) || id === invocationId) {
+        throw new TypeError("recording runId must be a distinct lowercase UUID v4");
       }
       runId = id;
       running = true;
