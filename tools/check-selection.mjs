@@ -463,16 +463,180 @@ export function fullSuites(root, manifest = policyFilename) {
   return [...new Set([...suites, ...discoverTests(root, app)])].sort();
 }
 
-export function reportPlan(plan, files) {
+export function normalizeReceiptOptions(options = {}) {
+  const receiptStore = options.receiptStore ?? options['receipt-store'];
+  const useReceipts = Boolean(options.useReceipts ?? options['use-receipts']);
+  const writeReceipts = Boolean(options.writeReceipts ?? options['write-receipts']);
+  const verifyKey = options.verifyKey ?? options['verify-key'];
+  const signKey = options.signKey ?? options['sign-key'];
+
+  if (useReceipts && !receiptStore) {
+    throw new Error('--use-receipts requires --receipt-store <dir>');
+  }
+  if (writeReceipts && !receiptStore) {
+    throw new Error('--write-receipts requires --receipt-store <dir>');
+  }
+  if (verifyKey && (!receiptStore || !useReceipts)) {
+    throw new Error('--verify-key requires --use-receipts and --receipt-store <dir>');
+  }
+  if (signKey && (!receiptStore || !writeReceipts)) {
+    throw new Error('--sign-key requires --write-receipts and --receipt-store <dir>');
+  }
+
+  const enabled = Boolean(receiptStore || useReceipts || writeReceipts || verifyKey || signKey);
+  return {
+    enabled,
+    receiptStore: receiptStore ?? null,
+    useReceipts,
+    writeReceipts,
+    verifyKey: verifyKey ?? null,
+    signKey: signKey ?? null,
+  };
+}
+
+export async function evaluateVerificationReceipts(root, files, options = {}) {
+  const config = normalizeReceiptOptions(options);
+  if (!config.enabled) return null;
+
+  const { createFileReceiptStore, loadEd25519PublicKey, loadEd25519PrivateKey, nodeReceiptCrypto } =
+    await import('./receipt-store.mjs');
+  const { computeSubjectClosures } = await import('./receipt-closure.mjs');
+
+  const store = createFileReceiptStore(config.receiptStore, { crypto: nodeReceiptCrypto });
+  const loadedVerifyKey = config.verifyKey ? loadEd25519PublicKey(config.verifyKey) : null;
+  const loadedSignKey = config.signKey ? loadEd25519PrivateKey(config.signKey) : null;
+
+  const closureBatch = await computeSubjectClosures(root, files, {
+    examples: Boolean(options.examples),
+    crypto: nodeReceiptCrypto,
+  });
+
+  const lintFailed = options.lintStatus !== undefined && options.lintStatus !== 'passed';
+  const reused = [];
+  const misses = [];
+  const filesToRun = [];
+  let ineligible = 0;
+
+  for (const file of files) {
+    const closure = closureBatch.closures.get(file);
+    if (!closure || !closure.eligible) {
+      ineligible += 1;
+      filesToRun.push(file);
+      misses.push({
+        file,
+        subjectKind: closure?.subjectKind ?? null,
+        identityDigest: null,
+        reason: closure?.reason ?? 'closure-unavailable',
+        message: closure?.message ?? `Receipt closure unavailable for ${file}`,
+      });
+      continue;
+    }
+
+    if (lintFailed) {
+      filesToRun.push(file);
+      misses.push({
+        file,
+        subjectKind: closure.subjectKind,
+        identityDigest: closure.identityDigest,
+        reason: 'lint-failed',
+        message: 'Application isolation lint failed; receipts cannot be reused',
+      });
+      continue;
+    }
+
+    if (closure.dirty) {
+      filesToRun.push(file);
+      misses.push({
+        file,
+        subjectKind: closure.subjectKind,
+        identityDigest: closure.identityDigest,
+        reason: closure.reason ?? 'dirty-subject',
+        message: closure.message ?? `Dirty checkout affects ${file}`,
+      });
+      continue;
+    }
+
+    if (!config.useReceipts) {
+      filesToRun.push(file);
+      misses.push({
+        file,
+        subjectKind: closure.subjectKind,
+        identityDigest: closure.identityDigest,
+        reason: 'reuse-disabled',
+        message: 'Receipt reuse is disabled (--use-receipts not set)',
+      });
+      continue;
+    }
+
+    const lookup = await store.lookup(closure.identityDigest, {
+      ...(loadedVerifyKey ? { publicKey: loadedVerifyKey.publicKey, requireSignature: true } : {}),
+    });
+    if (lookup.status === 'hit') {
+      reused.push({
+        file,
+        subjectKind: closure.subjectKind,
+        identityDigest: closure.identityDigest,
+        receiptDigest: lookup.receipt.integrity.digest,
+        signed: lookup.signed,
+        signatureVerified: lookup.signatureVerified,
+        ...(lookup.keyId !== undefined ? { keyId: lookup.keyId } : {}),
+        recordedAt: lookup.receipt.provenance.recordedAt,
+      });
+    } else {
+      filesToRun.push(file);
+      misses.push({
+        file,
+        subjectKind: closure.subjectKind,
+        identityDigest: closure.identityDigest,
+        reason: lookup.reason,
+        message: lookup.message,
+      });
+    }
+  }
+
+  return {
+    plan: {
+      enabled: true,
+      store: store.rootDir,
+      useReceipts: config.useReceipts,
+      writeReceipts: config.writeReceipts,
+      requireSignature: Boolean(loadedVerifyKey),
+      verifyKeyId: loadedVerifyKey?.keyId ?? null,
+      summary: {
+        checked: files.length,
+        reused: reused.length,
+        toRun: filesToRun.length,
+        ineligible,
+      },
+      reused,
+      misses,
+    },
+    store,
+    signKey: loadedSignKey,
+    filesToRun,
+    closureBatch,
+  };
+}
+
+export function reportPlan(plan, files, receiptEvaluation = null) {
   console.log(`Verification mode: ${plan.mode}`);
   if (plan.baseline) console.log(`Baseline: ${plan.baseline}`);
   if (!plan.changed) console.log('Changed paths: baseline comparison unavailable');
   else if (plan.changed.length === 0) console.log('Changed paths: none detected');
   for (const path of plan.changed ?? []) console.log(`Changed ${JSON.stringify(path)}`);
   for (const reason of plan.reasons) console.log(`Full verification: ${reason}`);
-  for (const { file, reasons } of plan.selected) console.log(`Run ${file} — ${reasons.join('; ')}`);
+  const reusedByFile = new Map((receiptEvaluation?.plan.reused ?? []).map((entry) => [entry.file, entry]));
+  for (const { file, reasons } of plan.selected) {
+    const reused = reusedByFile.get(file);
+    if (reused) console.log(`Reuse ${file} — verified receipt ${reused.identityDigest}`);
+    else console.log(`Run ${file} — ${reasons.join('; ')}`);
+  }
   if (plan.mode === 'full') {
-    for (const file of files) console.log(`Run ${file} — full verification`);
+    for (const file of files) {
+      const reused = reusedByFile.get(file);
+      if (reused) console.log(`Reuse ${file} — verified receipt ${reused.identityDigest}`);
+      else console.log(`Run ${file} — full verification`);
+    }
   }
   for (const file of plan.deferred) console.log(`Defer ${file}`);
 }
@@ -549,7 +713,9 @@ async function runApplicationLint(root) {
   }
 }
 
-export async function buildVerificationPlan(root, { base, full = false, examples = false } = {}) {
+export async function buildVerificationPlan(root, options = {}) {
+  const { base, full = false, examples = false } = options;
+  const receiptConfig = normalizeReceiptOptions(options);
   const detailed = planChecksDetailed(root, { base, full, examples });
   const candidate = candidateStatus(root, { examples });
   const dependencyReport = await collectStepDependencyReport(root, detailed, { examples });
@@ -590,6 +756,16 @@ export async function buildVerificationPlan(root, { base, full = false, examples
     deferred = [];
   }
 
+  let receiptsSection;
+  if (receiptConfig.enabled) {
+    const evaluated = await evaluateVerificationReceipts(
+      root,
+      selected.map(({ file }) => file),
+      { ...options, lintStatus: lint.status },
+    );
+    receiptsSection = evaluated.plan;
+  }
+
   const limitations = [...coverageLimitations].sort();
   return {
     schema: verificationPlanSchema,
@@ -613,6 +789,7 @@ export async function buildVerificationPlan(root, { base, full = false, examples
     selected,
     deferred,
     fallbackReasons,
+    ...(receiptsSection !== undefined ? { receipts: receiptsSection } : {}),
   };
 }
 
@@ -623,4 +800,104 @@ export function runTests(root, files) {
   execFileSync(process.execPath, [
     '--disable-warning=ExperimentalWarning', '--experimental-strip-types', '--test', '--', ...files,
   ], { cwd: root, env, stdio: 'inherit' });
+}
+
+export async function runTestsWithReceipts(root, receiptEvaluation, options = {}) {
+  const { filesToRun, store, signKey, closureBatch, plan } = receiptEvaluation;
+  if (filesToRun.length === 0) return { executed: [], written: [], skippedWrite: [] };
+
+  if (!plan.writeReceipts) {
+    runTests(root, filesToRun);
+    return { executed: [...filesToRun], written: [], skippedWrite: [] };
+  }
+
+  const { ReceiptConflictError, createVerificationReceipt, nodeReceiptCrypto } = await import('./receipt-store.mjs');
+  const { computeSubjectClosures } = await import('./receipt-closure.mjs');
+
+  const executed = [];
+  const written = [];
+  const skippedWrite = [];
+
+  for (const file of filesToRun) {
+    const started = performance.now();
+    runTests(root, [file]);
+    const durationMs = Math.max(0, Math.round((performance.now() - started) * 100) / 100);
+    executed.push(file);
+
+    const preClosure = closureBatch.closures.get(file);
+    if (!preClosure || !preClosure.eligible || preClosure.dirty) {
+      skippedWrite.push({
+        file,
+        reason: preClosure?.reason ?? 'ineligible',
+        message: preClosure?.message ?? 'Subject is ineligible or dirty; receipt not written',
+      });
+      continue;
+    }
+
+    // Re-verify post-run cleanliness and identity immutability before writing receipt.
+    const postBatch = await computeSubjectClosures(root, [file], {
+      examples: Boolean(options.examples),
+      crypto: nodeReceiptCrypto,
+    });
+    const postClosure = postBatch.closures.get(file);
+    if (
+      !postClosure ||
+      !postClosure.eligible ||
+      postClosure.dirty ||
+      postClosure.identityDigest !== preClosure.identityDigest
+    ) {
+      skippedWrite.push({
+        file,
+        reason: 'mutated-during-run',
+        message: `Subject ${file} changed or became dirty during test execution; receipt not written`,
+      });
+      continue;
+    }
+
+    const receipt = await createVerificationReceipt({
+      identity: postClosure.identity,
+      verdict: {
+        status: 'passed',
+        exitCode: 0,
+        durationMs,
+      },
+      provenance: {
+        recordedAt: new Date().toISOString(),
+        commit: postBatch.git.head,
+        tool: 'owenflow-check',
+        toolVersion: postBatch.toolVersion,
+      },
+      crypto: nodeReceiptCrypto,
+      ...(signKey ? { signing: { keyId: signKey.keyId, privateKey: signKey.privateKey } } : {}),
+    });
+    let putResult;
+    try {
+      putResult = await store.put(receipt);
+    } catch (error) {
+      if (error instanceof ReceiptConflictError) {
+        const existing = await store.lookup(receipt.identityDigest, signKey
+          ? { publicKey: signKey.publicKey, expectedKeyId: signKey.keyId, requireSignature: true }
+          : {});
+        if (existing.status === 'hit' && existing.signed === Boolean(signKey)) {
+          putResult = {
+            status: 'existing',
+            identityDigest: receipt.identityDigest,
+            receiptDigest: existing.receipt.integrity.digest,
+          };
+        } else {
+          throw error;
+        }
+      } else {
+        throw error;
+      }
+    }
+    written.push({
+      file,
+      status: putResult.status,
+      identityDigest: putResult.identityDigest,
+      receiptDigest: putResult.receiptDigest,
+    });
+  }
+
+  return { executed, written, skippedWrite };
 }
