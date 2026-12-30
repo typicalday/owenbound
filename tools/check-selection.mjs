@@ -1,13 +1,31 @@
 import { execFileSync } from 'node:child_process';
-import { globSync, lstatSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, globSync, lstatSync, openSync, readFileSync, readlinkSync } from 'node:fs';
 import { join, posix } from 'node:path';
+
+export const verificationPlanSchema = 'owenflow.verification-plan.v1';
 
 const policyFilename = '.owenflow-policy.json';
 const examplePolicy = /^examples\/.+\/\.owenflow-policy\.json$/u;
 const pathPattern = /^(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+$/u;
 const entries = (output) => output.split('\0').filter(Boolean);
 const isNpmLockfile = (path) => posix.basename(path) === 'package-lock.json';
+const isPnpmLockfile = (path) => posix.basename(path) === 'pnpm-lock.yaml';
+const isPnpmWorkspace = (path) => posix.basename(path) === 'pnpm-workspace.yaml';
+const isDependencyTrigger = (path) => isNpmLockfile(path) || isPnpmLockfile(path) || isPnpmWorkspace(path);
+const dependencyTriggerCode = (path) => {
+  if (isNpmLockfile(path)) return 'npm-lockfile-changed';
+  if (isPnpmLockfile(path)) return 'pnpm-lockfile-changed';
+  return 'pnpm-workspace-changed';
+};
 const gitEnvironment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+
+class PlanFallback extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
 
 export function git(root, ...args) {
   return execFileSync('git', [
@@ -38,28 +56,160 @@ export function gitCheckout(root) {
   };
 }
 
-export function changedPaths(root, baseline, { examples = false } = {}) {
-  const { treeRoot, prefix } = gitCheckout(root);
-  const diff = [
-    'diff', '--no-relative', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--name-only', '-z',
-  ];
+function untrackedExcludes(prefix, examples) {
   const excludes = new Set(['node_modules/', 'dist/', `${prefix}node_modules/`, `${prefix}dist/`]);
   if (examples) {
     excludes.add(`${prefix}.dev/workerd/node_modules/`);
     excludes.add(`${prefix}.owenloop/`);
   }
+  return [...excludes];
+}
+
+function untrackedPaths(treeRoot, prefix, examples) {
+  return entries(git(treeRoot, 'ls-files', '--others', '-z', '--exclude=*.tgz', '--exclude=.DS_Store',
+    ...untrackedExcludes(prefix, examples).map((path) => `--exclude=/${path}`))).sort();
+}
+
+export function changedPaths(root, baseline, { examples = false } = {}) {
+  const { treeRoot, prefix } = gitCheckout(root);
+  const diff = [
+    'diff', '--no-relative', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--name-only', '-z',
+  ];
   const paths = [
     ...entries(git(treeRoot, ...diff, baseline, 'HEAD', '--')),
     ...entries(git(treeRoot, ...diff, '--cached', baseline, '--')),
     ...entries(git(treeRoot, ...diff, baseline, '--')),
-    ...entries(git(treeRoot, 'ls-files', '--others', '-z', '--exclude=*.tgz', '--exclude=.DS_Store',
-      ...[...excludes].map((path) => `--exclude=/${path}`))),
+    ...untrackedPaths(treeRoot, prefix, examples),
   ];
   return [...new Set(paths.map((path) => posix.relative(prefix || '.', path)))].sort();
 }
 
-function need(condition, message) {
-  if (!condition) throw new Error(message);
+function rawDiffPairs(output) {
+  const tokens = output.split('\0');
+  if (tokens.at(-1) === '') tokens.pop();
+  const pairs = [];
+  for (let index = 0; index + 1 < tokens.length; index += 2) {
+    pairs.push({ meta: tokens[index], path: tokens[index + 1] });
+  }
+  return pairs.sort((left, right) => left.path.localeCompare(right.path));
+}
+
+function readRegularBytesNoFollow(absolute, expectedStat) {
+  const fd = openSync(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== expectedStat.dev || opened.ino !== expectedStat.ino) {
+      return undefined;
+    }
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function hashWorkingTreePath(hash, treeRoot, relativePath) {
+  hash.update(`path:${relativePath}\0`);
+  const parts = relativePath.split('/');
+  let current = treeRoot;
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    current = join(current, parts[index]);
+    const dirStat = lstatSync(current, { throwIfNoEntry: false });
+    if (!dirStat) {
+      hash.update('missing-ancestor\0');
+      return;
+    }
+    if (dirStat.isSymbolicLink()) {
+      hash.update(`symlink-ancestor:${parts.slice(0, index + 1).join('/')}:`);
+      hash.update(readlinkSync(current));
+      hash.update('\0');
+      return;
+    }
+    if (!dirStat.isDirectory()) {
+      hash.update(`non-directory-ancestor:${parts.slice(0, index + 1).join('/')}\0`);
+      return;
+    }
+  }
+  const absolute = join(current, parts[parts.length - 1]);
+  const stat = lstatSync(absolute, { throwIfNoEntry: false });
+  if (!stat) {
+    hash.update('missing\0');
+    return;
+  }
+  hash.update(`mode:${stat.mode.toString(8)}\0`);
+  if (stat.isSymbolicLink()) {
+    hash.update('symlink:');
+    hash.update(readlinkSync(absolute));
+    hash.update('\0');
+  } else if (stat.isFile()) {
+    const content = readRegularBytesNoFollow(absolute, stat);
+    if (content === undefined) {
+      hash.update('changed-during-read\0');
+      return;
+    }
+    hash.update(`file:${content.length}:`);
+    hash.update(content);
+    hash.update('\0');
+  } else if (stat.isDirectory()) {
+    hash.update('directory\0');
+  } else {
+    hash.update('special\0');
+  }
+}
+
+export function candidateStatus(root, { examples = false } = {}) {
+  let treeRoot;
+  let prefix;
+  try {
+    ({ treeRoot, prefix } = gitCheckout(root));
+  } catch {
+    return { head: null, dirty: null, statusDigest: null, untrackedCount: null };
+  }
+  let head = null;
+  try {
+    head = git(treeRoot, 'rev-parse', '--verify', 'HEAD^{commit}').trim();
+  } catch {
+    head = null;
+  }
+  const diffRaw = [
+    'diff', '--raw', '--no-abbrev', '--no-relative', '--no-renames', '--no-ext-diff', '--no-textconv',
+    '--ignore-submodules=none', '-z',
+  ];
+  const staged = rawDiffPairs(git(treeRoot, ...diffRaw, '--cached', '--'));
+  const unstaged = rawDiffPairs(git(treeRoot, ...diffRaw, '--'));
+  const unmerged = entries(git(treeRoot, 'ls-files', '--unmerged', '-z')).sort();
+  const hidden = entries(git(treeRoot, 'ls-files', '-v', '-z')).filter((entry) => /^[a-zS] /u.test(entry)).sort();
+  const untracked = untrackedPaths(treeRoot, prefix, examples);
+  const dirty = staged.length > 0 || unstaged.length > 0 || unmerged.length > 0 || hidden.length > 0 || untracked.length > 0;
+
+  const hash = createHash('sha256');
+  hash.update(`head:${head ?? ''}\0`);
+  hash.update('staged\0');
+  for (const { meta, path } of staged) hash.update(`${meta}\0${path}\0`);
+  hash.update('unstaged\0');
+  for (const { meta, path } of unstaged) {
+    hash.update(`${meta}\0`);
+    hashWorkingTreePath(hash, treeRoot, path);
+  }
+  hash.update('unmerged\0');
+  for (const entry of unmerged) hash.update(`${entry}\0`);
+  hash.update('hidden\0');
+  for (const entry of hidden) {
+    hash.update(`${entry}\0`);
+    hashWorkingTreePath(hash, treeRoot, entry.slice(2));
+  }
+  hash.update('untracked\0');
+  for (const path of untracked) hashWorkingTreePath(hash, treeRoot, path);
+
+  return {
+    head,
+    dirty,
+    statusDigest: `sha256:${hash.digest('hex')}`,
+    untrackedCount: untracked.length,
+  };
+}
+
+function need(condition, message, code = 'invalid-baseline-inventory') {
+  if (!condition) throw new PlanFallback(code, message);
 }
 
 function ownedPath(app, path) {
@@ -162,62 +312,136 @@ function isRegularCandidate(root, file) {
   return stat?.isFile() && (stat.mode & 0o111) === 0;
 }
 
-export function planChecks(root, { base, full = false, examples = false } = {}) {
+function isSafeDocCandidate(root, file) {
+  const parts = file.split('/');
+  const source = parts.pop();
+  let directory = root;
+  for (const part of parts) {
+    directory = join(directory, part);
+    const stat = lstatSync(directory, { throwIfNoEntry: false });
+    if (!stat) return true;
+    if (!stat.isDirectory()) return false;
+  }
+  const stat = lstatSync(join(directory, source), { throwIfNoEntry: false });
+  if (!stat) return true;
+  return stat.isFile() && (stat.mode & 0o111) === 0;
+}
+
+function planChecksDetailed(root, { base, full = false, examples = false } = {}) {
   let baseline;
   let changed;
-  const all = (reason) => ({ mode: 'full', baseline, changed, reasons: [reason], selected: [], deferred: [] });
+  const all = (fallbackReasons) => ({
+    mode: 'full',
+    baseline,
+    changed,
+    fallbackReasons,
+    selected: [],
+    deferred: [],
+    enrolledSuites: null,
+  });
+  const singleFallback = (code, message) => all([{ code, message }]);
   try {
     baseline = checkBaseline(root, base);
     changed = changedPaths(root, baseline, { examples });
   } catch (error) {
-    return all(full ? 'Full verification explicitly requested' : `Cannot compare with the baseline: ${error.message}`);
+    return full
+      ? singleFallback('explicit-full', 'Full verification explicitly requested')
+      : singleFallback('baseline-unavailable', `Cannot compare with the baseline: ${error.message}`);
   }
-  if (full) return all('Full verification explicitly requested');
-  const changedLockfile = changed.find(isNpmLockfile);
-  if (changedLockfile) return all(`Changed path requires the full suite: ${changedLockfile}`);
+  if (full) return singleFallback('explicit-full', 'Full verification explicitly requested');
+  const changedTriggers = changed.filter(isDependencyTrigger);
+  if (changedTriggers.length > 0) {
+    return all(changedTriggers.map((trigger) => ({
+      code: dependencyTriggerCode(trigger),
+      message: `Changed path requires the full suite: ${trigger}`,
+    })));
+  }
 
   try {
     const { treeRoot } = gitCheckout(root);
     need(!entries(git(treeRoot, 'ls-files', '-v', '-z')).some((entry) => /^[a-zS] /u.test(entry)),
-      'The checkout has hidden tracked paths');
-    need(git(treeRoot, 'ls-files', '--unmerged', '-z') === '', 'The checkout has unresolved merge paths');
-    const inventory = baselineInventory(root, baseline, examples);
+      'The checkout has hidden tracked paths', 'hidden-tracked-paths');
+    need(git(treeRoot, 'ls-files', '--unmerged', '-z') === '',
+      'The checkout has unresolved merge paths', 'unmerged-paths');
+    let inventory;
+    try {
+      inventory = baselineInventory(root, baseline, examples);
+    } catch (error) {
+      throw error instanceof PlanFallback ? error : new PlanFallback('invalid-baseline-inventory', error.message);
+    }
     const enrolled = new Set(inventory.suites);
     const unenrolled = discoverTests(root, examples ? 'examples' : '.').filter((file) => !enrolled.has(file));
-    need(unenrolled.length === 0, `Unenrolled suites require full verification: ${unenrolled.join(', ')}`);
+    need(unenrolled.length === 0,
+      `Unenrolled suites require full verification: ${unenrolled.join(', ')}`, 'unenrolled-suites');
     const selected = new Map();
-    const select = (suite, reason) => {
-      if (!selected.has(suite)) selected.set(suite, new Set());
-      selected.get(suite).add(reason);
+    const select = (suite, code, reason) => {
+      if (!selected.has(suite)) selected.set(suite, { reasons: new Set(), reasonCodes: new Set() });
+      selected.get(suite).reasons.add(reason);
+      selected.get(suite).reasonCodes.add(code);
     };
     for (const file of changed) {
       if (/^(?:README\.md|docs\/(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+\.md)$/u.test(file) ||
-        examples && /^examples\/(?:[a-zA-Z0-9_.-]+\/)+README\.md$/u.test(file)) continue;
+        examples && /^examples\/(?:[a-zA-Z0-9_.-]+\/)+README\.md$/u.test(file)) {
+        if (!isSafeDocCandidate(root, file)) {
+          return singleFallback('doc-file-changed-type', `Documentation path has unsupported file type: ${file}`);
+        }
+        continue;
+      }
       const handler = inventory.sources.get(file);
       const workflow = inventory.workflows.get(file);
-      if (!handler && !workflow && !enrolled.has(file)) return all(`Changed path requires the full suite: ${file}`);
-      if (!isRegularCandidate(root, file)) return all(`Enrolled file was removed or changed file type: ${file}`);
-      if (enrolled.has(file)) select(file, `Registered test changed: ${file}`);
+      if (!handler && !workflow && !enrolled.has(file)) {
+        return singleFallback('unclassified-path-changed', `Changed path requires the full suite: ${file}`);
+      }
+      if (!isRegularCandidate(root, file)) {
+        return singleFallback('enrolled-file-changed-type', `Enrolled file was removed or changed file type: ${file}`);
+      }
+      if (enrolled.has(file)) select(file, 'registered-test-changed', `Registered test changed: ${file}`);
       if (handler) {
-        for (const suite of inventory.units.get(handler)) select(suite, `Changes to step implementation ${handler}`);
-        for (const suite of inventory.acceptance.get(handler)) select(suite, `Workflow schedules changed step ${handler}`);
+        for (const suite of inventory.units.get(handler)) {
+          select(suite, 'step-implementation-changed', `Changes to step implementation ${handler}`);
+        }
+        for (const suite of inventory.acceptance.get(handler)) {
+          select(suite, 'workflow-schedules-changed-step', `Workflow schedules changed step ${handler}`);
+        }
       }
       if (workflow) {
-        for (const suite of workflow.suites) select(suite, `Workflow source changed: ${file}`);
+        for (const suite of workflow.suites) {
+          select(suite, 'workflow-source-changed', `Workflow source changed: ${file}`);
+        }
       }
     }
     for (const suite of inventory.suites) {
-      need(isRegularCandidate(root, suite), `Enrolled candidate suite is missing or has changed file type: ${suite}`);
+      need(isRegularCandidate(root, suite),
+        `Enrolled candidate suite is missing or has changed file type: ${suite}`, 'enrolled-suite-changed-type');
     }
     return {
-      mode: 'selective', baseline, changed, reasons: [],
-      selected: inventory.suites.filter((suite) => selected.has(suite))
-        .map((file) => ({ file, reasons: [...selected.get(file)] })),
+      mode: 'selective',
+      baseline,
+      changed,
+      fallbackReasons: [],
+      selected: inventory.suites.filter((suite) => selected.has(suite)).map((file) => ({
+        file,
+        reasons: [...selected.get(file).reasons],
+        reasonCodes: [...selected.get(file).reasonCodes],
+      })),
       deferred: inventory.suites.filter((suite) => !selected.has(suite)),
+      enrolledSuites: inventory.suites.length,
     };
   } catch (error) {
-    return all(error.message);
+    return singleFallback(error instanceof PlanFallback ? error.code : 'selection-error', error.message);
   }
+}
+
+export function planChecks(root, options = {}) {
+  const detailed = planChecksDetailed(root, options);
+  return {
+    mode: detailed.mode,
+    baseline: detailed.baseline,
+    changed: detailed.changed,
+    reasons: detailed.fallbackReasons.map(({ message }) => message),
+    selected: detailed.selected.map(({ file, reasons }) => ({ file, reasons })),
+    deferred: detailed.deferred,
+  };
 }
 
 export function discoverTests(root, directory = '.') {
@@ -230,6 +454,7 @@ export function discoverTests(root, directory = '.') {
 
 export function fullSuites(root, manifest = policyFilename) {
   const app = posix.dirname(manifest);
+  need(isRegularCandidate(root, manifest), `Owner inventory is missing or is not a regular file: ${manifest}`);
   const { isolation } = JSON.parse(readFileSync(join(root, manifest), 'utf8'));
   const suites = [
     ...isolation.steps.flatMap((step) => paths(app, step.unit, `unit suites for ${step.path}`)),
@@ -252,27 +477,143 @@ export function reportPlan(plan, files) {
   for (const file of plan.deferred) console.log(`Defer ${file}`);
 }
 
-// This diagnostic runs before lint so rejected changes can still be explained.
-// It never supplies suites to the test selector or authorizes an import.
-export async function reportStepDependencies(root, plan, { examples = false } = {}) {
-  if (!plan.changed?.some(isNpmLockfile)) return;
-  const line = (value) => JSON.stringify(String(value)).slice(1, -1);
-  console.log('Step dependency report (advisory)');
+export async function collectStepDependencyReport(root, plan, { examples = false } = {}) {
+  const triggers = (plan.changed ?? []).filter(isDependencyTrigger).sort();
+  if (triggers.length === 0) {
+    return { triggered: false, triggers: [], available: false, affectedSteps: [], limitations: [] };
+  }
+  const pnpmLimitations = [];
+  for (const path of triggers) {
+    if (isPnpmLockfile(path)) {
+      pnpmLimitations.push(`${path}: pnpm lockfile changes cannot be statically attributed; full verification is required`);
+    } else if (isPnpmWorkspace(path)) {
+      pnpmLimitations.push(`${path}: pnpm workspace configuration changes cannot be statically attributed; full verification is required`);
+    }
+  }
+  if (!triggers.some(isNpmLockfile)) {
+    return {
+      triggered: true,
+      triggers,
+      available: false,
+      affectedSteps: [],
+      limitations: [...new Set(pnpmLimitations)].sort(),
+    };
+  }
   try {
     const { buildStepDependencyReport } = await import('./step-dependency-report.mjs');
     const report = buildStepDependencyReport(root, { baseline: plan.baseline, changed: plan.changed, examples });
-    for (const step of report.affectedSteps) {
-      console.log(`Affected step ${line(step.path)}`);
-      for (const reason of step.reasons) console.log(`  ${line(reason)}`);
-      for (const chain of step.before) console.log(`  Before: ${chain.map(line).join(' -> ')}`);
-      for (const chain of step.after) console.log(`  After: ${chain.map(line).join(' -> ')}`);
-    }
-    if (report.available && report.affectedSteps.length === 0) console.log('No confirmed step dependency changes.');
-    for (const limitation of report.limitations) console.log(`Coverage: ${line(limitation)}`);
+    return {
+      triggered: true,
+      triggers,
+      available: report.available && pnpmLimitations.length === 0,
+      affectedSteps: report.affectedSteps,
+      limitations: [...new Set([...report.limitations, ...pnpmLimitations])].sort(),
+    };
   } catch (error) {
-    console.log(`Coverage: Dependency comparison unavailable: ${line(error.message)}`);
+    return {
+      triggered: true,
+      triggers,
+      available: false,
+      affectedSteps: [],
+      limitations: [...new Set([`Dependency comparison unavailable: ${error.message}`, ...pnpmLimitations])].sort(),
+    };
   }
-  console.log('Lockfile changes require full verification.');
+}
+
+// This diagnostic runs before lint so rejected changes can still be explained.
+// It never supplies suites to the test selector or authorizes an import.
+export async function reportStepDependencies(root, plan, { examples = false } = {}) {
+  const report = await collectStepDependencyReport(root, plan, { examples });
+  if (!report.triggered) return;
+  const line = (value) => JSON.stringify(String(value)).slice(1, -1);
+  console.log('Step dependency report (advisory)');
+  for (const step of report.affectedSteps) {
+    console.log(`Affected step ${line(step.path)}`);
+    for (const reason of step.reasons) console.log(`  ${line(reason)}`);
+    for (const chain of step.before) console.log(`  Before: ${chain.map(line).join(' -> ')}`);
+    for (const chain of step.after) console.log(`  After: ${chain.map(line).join(' -> ')}`);
+  }
+  if (report.available && report.affectedSteps.length === 0) console.log('No confirmed step dependency changes.');
+  for (const limitation of report.limitations) console.log(`Coverage: ${line(limitation)}`);
+  const hasLockfile = report.triggers.some((path) => isNpmLockfile(path) || isPnpmLockfile(path));
+  console.log(hasLockfile ? 'Lockfile changes require full verification.' : 'Workspace changes require full verification.');
+}
+
+async function runApplicationLint(root) {
+  try {
+    const { lintApplication } = await import('./application-isolation.mjs');
+    const findings = lintApplication(root);
+    return { status: findings.length === 0 ? 'passed' : 'failed', findings };
+  } catch (error) {
+    return { status: 'failed', findings: [error instanceof Error ? error.message : String(error)] };
+  }
+}
+
+export async function buildVerificationPlan(root, { base, full = false, examples = false } = {}) {
+  const detailed = planChecksDetailed(root, { base, full, examples });
+  const candidate = candidateStatus(root, { examples });
+  const dependencyReport = await collectStepDependencyReport(root, detailed, { examples });
+  const lint = await runApplicationLint(root);
+
+  const coverageLimitations = new Set();
+  if (!detailed.baseline) coverageLimitations.add('Baseline comparison is unavailable');
+  if (candidate.statusDigest === null) coverageLimitations.add('Candidate checkout status is unavailable');
+  if (lint.status !== 'passed') coverageLimitations.add('Application isolation lint failed');
+  if (dependencyReport.triggered) {
+    if (!dependencyReport.available && dependencyReport.limitations.length === 0) {
+      coverageLimitations.add('Step dependency attribution is unavailable');
+    }
+    for (const limitation of dependencyReport.limitations) coverageLimitations.add(limitation);
+  }
+
+  let selected = detailed.selected;
+  let deferred = detailed.deferred;
+  let enrolledSuites = detailed.enrolledSuites;
+  const fallbackReasons = [...detailed.fallbackReasons];
+  if (detailed.mode === 'full') {
+    let files;
+    try {
+      files = fullSuites(root);
+      enrolledSuites = files.length;
+    } catch (error) {
+      coverageLimitations.add(`Full suite inventory unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      enrolledSuites = null;
+      try {
+        files = discoverTests(root);
+      } catch {
+        files = [];
+      }
+    }
+    const reasonMessages = fallbackReasons.length > 0 ? fallbackReasons.map(({ message }) => message) : ['Full verification'];
+    const reasonCodes = [...new Set(['full-verification', ...fallbackReasons.map(({ code }) => code)])];
+    selected = files.map((file) => ({ file, reasons: [...reasonMessages], reasonCodes: [...reasonCodes] }));
+    deferred = [];
+  }
+
+  const limitations = [...coverageLimitations].sort();
+  return {
+    schema: verificationPlanSchema,
+    mode: detailed.mode,
+    baseline: {
+      requested: base ?? null,
+      commit: detailed.baseline ?? null,
+    },
+    candidate,
+    coverage: {
+      scope: detailed.mode,
+      complete: limitations.length === 0,
+      enrolledSuites,
+      selectedSuites: selected.length,
+      deferredSuites: deferred.length,
+      limitations,
+    },
+    lint,
+    dependencyReport,
+    changed: detailed.changed ?? null,
+    selected,
+    deferred,
+    fallbackReasons,
+  };
 }
 
 export function runTests(root, files) {
