@@ -54,15 +54,49 @@ export {
   MemoryReceiptStore,
   ReceiptConflictError,
   ReceiptIntegrityError,
+  ReceiptTransportError,
   createWebCryptoReceiptCrypto,
+  normalizeReceiptKeyPrefix,
+  normalizeRemoteReceiptTrustPolicy,
+  receiptObjectKey,
   receiptsEquivalentForPut,
+  transportErrorToLookupReason,
+  trustPolicyVerifyOptions,
 } from './store.ts';
 export type {
   MemoryReceiptStoreOptions,
+  NormalizedRemoteReceiptTrustPolicy,
+  ReceiptLookupOptions,
+  ReceiptLookupResult,
   ReceiptPutResult,
   ReceiptPutStatus,
   ReceiptStore,
+  ReceiptTransportErrorCode,
+  RemoteReceiptTrustPolicy,
 } from './store.ts';
+export {
+  DEFAULT_HTTP_RECEIPT_MAX_BYTES,
+  DEFAULT_HTTP_RECEIPT_TIMEOUT_MS,
+  HttpReceiptStore,
+  sanitizeRemoteStoreUrl,
+  validateHttpReceiptBaseUrl,
+} from './http-store.ts';
+export type {
+  HttpReceiptStoreOptions,
+  ReceiptFetch,
+} from './http-store.ts';
+export {
+  DEFAULT_R2_RECEIPT_MAX_BYTES,
+  R2ReceiptStore,
+} from './r2-store.ts';
+export type {
+  R2ReceiptBucket,
+  R2ReceiptHeadObject,
+  R2ReceiptObjectBody,
+  R2ReceiptStoreOptions,
+} from './r2-store.ts';
+export { CompositeReceiptStore } from './composite-store.ts';
+export type { CompositeReceiptStoreOptions } from './composite-store.ts';
 
 export type VerificationSubject =
   | { readonly kind: 'workflow' }

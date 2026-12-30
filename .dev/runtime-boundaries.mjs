@@ -98,7 +98,8 @@ export function runtimeBoundaryFindings(file, text) {
         ['innerHTML', 'outerHTML', 'insertAdjacentHTML'].includes(node.text)) {
       reject(node, 'Render recorded values as text.');
     } else if (file.startsWith('src/') && ts.isIdentifier(node) &&
-        ['fetch', 'XMLHttpRequest', 'WebSocket', 'process', 'console', 'setTimeout', 'setInterval'].includes(node.text)) {
+        ['fetch', 'XMLHttpRequest', 'WebSocket', 'process', 'console', 'setTimeout', 'setInterval'].includes(node.text) &&
+        !(file === 'src/verification/http-store.ts' && node.text === 'fetch')) {
       reject(node, 'Keep transport, logging, and background tasks in the host.');
     }
     ts.forEachChild(node, visit);

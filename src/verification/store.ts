@@ -1,5 +1,5 @@
 import { canonicalJson } from './canonical-json.ts';
-import { assertSha256Digest } from './identity.ts';
+import { assertSha256Digest, extractSha256Hex } from './identity.ts';
 import type { Sha256Digest } from './identity.ts';
 import { decodeVerificationReceipt, verifyVerificationReceipt } from './receipt.ts';
 import type { ReceiptCrypto, VerificationReceiptV1, VerifyReceiptOptions } from './receipt.ts';
@@ -12,10 +12,55 @@ export interface ReceiptPutResult {
   readonly receiptDigest: Sha256Digest;
 }
 
+export type ReceiptLookupOptions = Omit<VerifyReceiptOptions, 'crypto' | 'expectedIdentityDigest'>;
+
+export type ReceiptLookupResult =
+  | {
+      readonly status: 'hit';
+      readonly receipt: VerificationReceiptV1;
+      readonly signed: boolean;
+      readonly signatureVerified: boolean;
+      readonly keyId?: string;
+    }
+  | {
+      readonly status: 'miss';
+      readonly reason: string;
+      readonly message: string;
+    };
+
 export interface ReceiptStore {
   get(identityDigest: Sha256Digest): Promise<VerificationReceiptV1 | null>;
   put(receipt: VerificationReceiptV1): Promise<ReceiptPutResult>;
   has?(identityDigest: Sha256Digest): Promise<boolean>;
+  lookup?(identityDigest: Sha256Digest, options?: ReceiptLookupOptions): Promise<ReceiptLookupResult>;
+}
+
+export type RemoteReceiptTrustPolicy =
+  | {
+      readonly allowUnsigned?: false;
+      readonly publicKey: unknown;
+      readonly expectedKeyId?: string;
+      readonly publicKeys?: undefined;
+    }
+  | {
+      readonly allowUnsigned?: false;
+      readonly publicKeys: ReadonlyMap<string, unknown> | Readonly<Record<string, unknown>>;
+      readonly expectedKeyId?: string;
+      readonly publicKey?: undefined;
+    }
+  | {
+      readonly allowUnsigned: true;
+      readonly publicKey?: undefined;
+      readonly publicKeys?: undefined;
+      readonly expectedKeyId?: undefined;
+    };
+
+export interface NormalizedRemoteReceiptTrustPolicy {
+  readonly allowUnsigned: boolean;
+  readonly requireSignature: boolean;
+  readonly publicKey?: unknown;
+  readonly publicKeys?: ReadonlyMap<string, unknown> | Readonly<Record<string, unknown>>;
+  readonly expectedKeyId?: string;
 }
 
 export class ReceiptConflictError extends Error {
@@ -41,6 +86,178 @@ export class ReceiptIntegrityError extends Error {
   }
 }
 
+export type ReceiptTransportErrorCode =
+  | 'NETWORK_ERROR'
+  | 'TIMEOUT'
+  | 'REDIRECT_REJECTED'
+  | 'RESPONSE_TOO_LARGE'
+  | 'HTTP_ERROR'
+  | 'STORAGE_ERROR';
+
+export class ReceiptTransportError extends Error {
+  readonly code: ReceiptTransportErrorCode;
+  readonly identityDigest?: Sha256Digest;
+  readonly status?: number;
+
+  constructor(
+    code: ReceiptTransportErrorCode,
+    message: string,
+    options?: {
+      readonly identityDigest?: Sha256Digest;
+      readonly status?: number;
+      readonly cause?: unknown;
+    },
+  ) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'ReceiptTransportError';
+    this.code = code;
+    if (options?.identityDigest !== undefined) {
+      this.identityDigest = options.identityDigest;
+    }
+    if (options?.status !== undefined) {
+      this.status = options.status;
+    }
+  }
+}
+
+const TRUST_POLICY_KEYS = new Set(['allowUnsigned', 'publicKey', 'publicKeys', 'expectedKeyId']);
+const CLEAN_PREFIX_SEGMENT = /^[A-Za-z0-9_.@-]+$/u;
+
+export function normalizeRemoteReceiptTrustPolicy(
+  policy: unknown,
+  crypto?: ReceiptCrypto,
+): NormalizedRemoteReceiptTrustPolicy {
+  if (policy === null || typeof policy !== 'object' || Array.isArray(policy)) {
+    throw new TypeError('RemoteReceiptTrustPolicy is required (provide publicKey, publicKeys, or { allowUnsigned: true })');
+  }
+  const prototype: unknown = Object.getPrototypeOf(policy);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError('RemoteReceiptTrustPolicy must be a plain object');
+  }
+  const record = policy as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!TRUST_POLICY_KEYS.has(key)) {
+      throw new TypeError(`RemoteReceiptTrustPolicy contains unexpected property ${key}`);
+    }
+  }
+
+  const allowUnsigned = record['allowUnsigned'];
+  if (allowUnsigned !== undefined && typeof allowUnsigned !== 'boolean') {
+    throw new TypeError('RemoteReceiptTrustPolicy.allowUnsigned must be a boolean');
+  }
+
+  const publicKey = record['publicKey'];
+  const publicKeys = record['publicKeys'];
+  const expectedKeyId = record['expectedKeyId'];
+  const hasPublicKey = publicKey !== undefined;
+  const hasPublicKeys = publicKeys !== undefined;
+
+  if (allowUnsigned === true) {
+    if (hasPublicKey || hasPublicKeys || expectedKeyId !== undefined) {
+      throw new TypeError('RemoteReceiptTrustPolicy cannot combine allowUnsigned: true with verification keys');
+    }
+    return Object.freeze({
+      allowUnsigned: true,
+      requireSignature: false,
+    });
+  }
+
+  if (!hasPublicKey && !hasPublicKeys) {
+    throw new TypeError('RemoteReceiptTrustPolicy requires publicKey, publicKeys, or explicit { allowUnsigned: true }');
+  }
+  if (hasPublicKey && hasPublicKeys) {
+    throw new TypeError('RemoteReceiptTrustPolicy cannot specify both publicKey and publicKeys');
+  }
+
+  if (hasPublicKeys) {
+    if (publicKeys instanceof Map) {
+      if (publicKeys.size === 0) {
+        throw new TypeError('RemoteReceiptTrustPolicy.publicKeys must contain at least one key');
+      }
+    } else if (publicKeys !== null && typeof publicKeys === 'object' && !Array.isArray(publicKeys)) {
+      const keyEntries = Object.keys(publicKeys as Record<string, unknown>);
+      if (keyEntries.length === 0) {
+        throw new TypeError('RemoteReceiptTrustPolicy.publicKeys must contain at least one key');
+      }
+    } else {
+      throw new TypeError('RemoteReceiptTrustPolicy.publicKeys must be a Map or plain object');
+    }
+  }
+
+  if (expectedKeyId !== undefined) {
+    if (typeof expectedKeyId !== 'string' || expectedKeyId.trim().length === 0) {
+      throw new TypeError('RemoteReceiptTrustPolicy.expectedKeyId must be a non-empty string');
+    }
+  }
+
+  if (crypto !== undefined && typeof crypto.verifyEd25519 !== 'function') {
+    throw new TypeError('ReceiptCrypto.verifyEd25519 is required when RemoteReceiptTrustPolicy requires signatures');
+  }
+
+  return Object.freeze({
+    allowUnsigned: false,
+    requireSignature: true,
+    ...(hasPublicKey ? { publicKey } : {}),
+    ...(hasPublicKeys ? { publicKeys: publicKeys as ReadonlyMap<string, unknown> | Readonly<Record<string, unknown>> } : {}),
+    ...(expectedKeyId !== undefined ? { expectedKeyId } : {}),
+  });
+}
+
+export function trustPolicyVerifyOptions(
+  policy: NormalizedRemoteReceiptTrustPolicy,
+): ReceiptLookupOptions {
+  if (policy.allowUnsigned) {
+    return { requireSignature: false };
+  }
+  return {
+    requireSignature: true,
+    ...(policy.publicKey !== undefined ? { publicKey: policy.publicKey } : {}),
+    ...(policy.publicKeys !== undefined ? { publicKeys: policy.publicKeys } : {}),
+    ...(policy.expectedKeyId !== undefined ? { expectedKeyId: policy.expectedKeyId } : {}),
+  };
+}
+
+export function normalizeReceiptKeyPrefix(prefix?: string): string {
+  if (prefix === undefined || prefix === '') return '';
+  if (typeof prefix !== 'string') {
+    throw new TypeError('Receipt store prefix must be a string');
+  }
+  const trimmed = prefix.replace(/^\/+|\/+$/gu, '');
+  if (trimmed === '') return '';
+  const segments = trimmed.split('/');
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..' || !CLEAN_PREFIX_SEGMENT.test(segment)) {
+      throw new TypeError(`Invalid receipt store prefix segment: ${JSON.stringify(segment)}`);
+    }
+  }
+  return segments.join('/');
+}
+
+export function receiptObjectKey(identityDigest: Sha256Digest, prefix?: string): string {
+  const digest = assertSha256Digest(identityDigest, 'identityDigest');
+  const hex = extractSha256Hex(digest);
+  const relative = `v1/${hex.slice(0, 2)}/${hex}.json`;
+  const cleanPrefix = normalizeReceiptKeyPrefix(prefix);
+  return cleanPrefix ? `${cleanPrefix}/${relative}` : relative;
+}
+
+export function transportErrorToLookupReason(code: ReceiptTransportErrorCode): string {
+  switch (code) {
+    case 'TIMEOUT':
+      return 'remote-timeout';
+    case 'REDIRECT_REJECTED':
+      return 'remote-redirect';
+    case 'RESPONSE_TOO_LARGE':
+      return 'remote-oversize';
+    case 'HTTP_ERROR':
+      return 'remote-http-error';
+    case 'STORAGE_ERROR':
+      return 'remote-storage-error';
+    case 'NETWORK_ERROR':
+      return 'remote-network-error';
+  }
+}
+
 export function receiptsEquivalentForPut(existing: VerificationReceiptV1, incoming: VerificationReceiptV1): boolean {
   if (existing.identityDigest !== incoming.identityDigest) return false;
   if (existing.integrity.digest !== incoming.integrity.digest) return false;
@@ -51,6 +268,60 @@ export function receiptsEquivalentForPut(existing: VerificationReceiptV1, incomi
     existing.signature.keyId === incoming.signature.keyId &&
     existing.signature.value === incoming.signature.value
   );
+}
+
+export async function verifyReceiptWithPolicyAndCaller(
+  candidate: unknown,
+  crypto: ReceiptCrypto,
+  expectedIdentityDigest: Sha256Digest,
+  policy: NormalizedRemoteReceiptTrustPolicy,
+  callerOptions?: ReceiptLookupOptions,
+): Promise<ReceiptLookupResult> {
+  const policyResult = await verifyVerificationReceipt(candidate, {
+    ...trustPolicyVerifyOptions(policy),
+    crypto,
+    expectedIdentityDigest,
+  });
+  if (!policyResult.ok) {
+    return { status: 'miss', reason: policyResult.code, message: policyResult.message };
+  }
+
+  const hasCallerConstraints = callerOptions !== undefined && (
+    callerOptions.publicKey !== undefined ||
+    callerOptions.publicKeys !== undefined ||
+    callerOptions.expectedKeyId !== undefined ||
+    callerOptions.requireSignature === true
+  );
+
+  if (hasCallerConstraints) {
+    const callerResult = await verifyVerificationReceipt(policyResult.receipt, {
+      ...callerOptions,
+      crypto,
+      expectedIdentityDigest,
+    });
+    if (!callerResult.ok) {
+      return { status: 'miss', reason: callerResult.code, message: callerResult.message };
+    }
+    return {
+      status: 'hit',
+      receipt: callerResult.receipt,
+      signed: callerResult.signed,
+      signatureVerified: policyResult.signatureVerified || callerResult.signatureVerified,
+      ...(callerResult.keyId !== undefined
+        ? { keyId: callerResult.keyId }
+        : policyResult.keyId !== undefined
+          ? { keyId: policyResult.keyId }
+          : {}),
+    };
+  }
+
+  return {
+    status: 'hit',
+    receipt: policyResult.receipt,
+    signed: policyResult.signed,
+    signatureVerified: policyResult.signatureVerified,
+    ...(policyResult.keyId !== undefined ? { keyId: policyResult.keyId } : {}),
+  };
 }
 
 export interface MemoryReceiptStoreOptions {
@@ -122,21 +393,8 @@ export class MemoryReceiptStore implements ReceiptStore {
 
   async lookup(
     identityDigest: Sha256Digest,
-    options: Omit<VerifyReceiptOptions, 'crypto' | 'expectedIdentityDigest'> = {},
-  ): Promise<
-    | {
-        readonly status: 'hit';
-        readonly receipt: VerificationReceiptV1;
-        readonly signed: boolean;
-        readonly signatureVerified: boolean;
-        readonly keyId?: string;
-      }
-    | {
-        readonly status: 'miss';
-        readonly reason: string;
-        readonly message: string;
-      }
-  > {
+    options: ReceiptLookupOptions = {},
+  ): Promise<ReceiptLookupResult> {
     const key = assertSha256Digest(identityDigest, 'identityDigest');
     const serialized = this.#entries.get(key);
     if (serialized === undefined) {

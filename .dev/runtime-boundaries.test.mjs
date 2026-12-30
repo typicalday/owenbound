@@ -97,6 +97,15 @@ test('src/verification is linted as a workerd-compatible layer limited to itself
     ['src/verification/index.ts', 'import { describeWorkflow } from "src/core/index.ts";'],
     ['src/verification/index.ts', 'import { x } from ".hidden-package";'],
     ['src/verification/index.ts', 'fetch("/verify");'],
+    ['src/verification/store.ts', 'fetch("/verify");'],
+    ['src/verification/r2-store.ts', 'fetch("/verify");'],
+    ['src/verification/composite-store.ts', 'fetch("/verify");'],
+    ['src/verification/http-store.ts', 'const env = process.env;'],
+    ['src/verification/http-store.ts', 'console.log("debug");'],
+    ['src/verification/http-store.ts', 'setTimeout(() => {}, 0);'],
+    ['src/verification/http-store.ts', 'new WebSocket("wss://example.test");'],
+    ['src/verification/http-store.ts', 'new XMLHttpRequest();'],
+    ['src/verification/http-store.ts', 'import { request } from "node:https";'],
     ['src/verification/index.ts', 'const env = process.env;'],
     ['src/verification/index.ts', 'console.log("debug");'],
     ['src/verification/canonical-json.ts', 'setTimeout(() => {}, 0);'],
@@ -104,4 +113,13 @@ test('src/verification is linted as a workerd-compatible layer limited to itself
     ['src/recording/recorder.ts', 'import { canonicalJson } from "../verification/canonical-json.ts";'],
     ['src/adapters/r2/index.ts', 'import { canonicalJson } from "../../verification/index.ts";'],
   ]) assert.ok(runtimeBoundaryFindings(file, source).length, `${file}: ${source}`);
+
+  // fetch is allowlisted solely to src/verification/http-store.ts.
+  assert.deepEqual(
+    runtimeBoundaryFindings(
+      'src/verification/http-store.ts',
+      'export async function probe(url: string) { return fetch(url, { redirect: "error" }); }',
+    ),
+    [],
+  );
 });
