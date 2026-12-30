@@ -3,6 +3,66 @@ import type { ArtifactMap, CompiledWorkflow, WorkflowDescription } from '../core
 import { canonicalJson } from './canonical-json.ts';
 
 export { canonicalJson } from './canonical-json.ts';
+export {
+  VERIFICATION_IDENTITY_SCHEMA,
+  assertSha256Digest,
+  canonicalizeVerificationIdentity,
+  computeIdentityDigest,
+  createVerificationIdentity,
+  extractSha256Hex,
+  isSha256Digest,
+  normalizeSha256Hex,
+  validateVerificationIdentity,
+} from './identity.ts';
+export type {
+  ReceiptHasher,
+  Sha256Digest,
+  VerificationIdentityInput,
+  VerificationIdentitySubject,
+  VerificationIdentitySubjectKind,
+  VerificationIdentityV1,
+  VerificationInputFile,
+  VerificationRuntimeIdentity,
+} from './identity.ts';
+export {
+  VERIFICATION_RECEIPT_SCHEMA,
+  VERIFICATION_RECEIPT_SIGNATURE_PREFIX,
+  computeReceiptPayloadDigest,
+  createVerificationReceipt,
+  decodeBase64Url,
+  decodeVerificationReceipt,
+  encodeBase64Url,
+  receiptPayloadOf,
+  receiptSigningBytes,
+  receiptSigningMessage,
+  verifyVerificationReceipt,
+} from './receipt.ts';
+export type {
+  CreateVerificationReceiptInput,
+  ReceiptCrypto,
+  ReceiptVerificationFailureCode,
+  ReceiptVerificationResult,
+  VerificationReceiptIntegrityV1,
+  VerificationReceiptPayloadV1,
+  VerificationReceiptProvenanceV1,
+  VerificationReceiptSignatureV1,
+  VerificationReceiptV1,
+  VerificationReceiptVerdictV1,
+  VerifyReceiptOptions,
+} from './receipt.ts';
+export {
+  MemoryReceiptStore,
+  ReceiptConflictError,
+  ReceiptIntegrityError,
+  createWebCryptoReceiptCrypto,
+  receiptsEquivalentForPut,
+} from './store.ts';
+export type {
+  MemoryReceiptStoreOptions,
+  ReceiptPutResult,
+  ReceiptPutStatus,
+  ReceiptStore,
+} from './store.ts';
 
 export type VerificationSubject =
   | { readonly kind: 'workflow' }
