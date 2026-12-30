@@ -287,6 +287,14 @@ import { compileWorkflow, defineArtifact, runWorkflow } from '@typicalday/owenfl
 import { createInvocationRecorder } from '@typicalday/owenflow/recording';
 import { decodeInvocationRecord } from '@typicalday/owenflow/recording/format';
 import { r2RecordingSink } from '@typicalday/owenflow/adapters/r2';
+import {
+  MemoryReceiptStore,
+  VERIFICATION_RECEIPT_SCHEMA,
+  createVerificationIdentity,
+  createVerificationReceipt,
+  createWebCryptoReceiptCrypto,
+  verifyVerificationReceipt,
+} from '@typicalday/owenflow/verification';
 import starterWorker from ${JSON.stringify(join(starterDir, 'worker.ts'))};
 
 const probeArtifact = defineArtifact<{ note: string }>('probe.note', {
@@ -338,6 +346,53 @@ export default {
       const decoded = decodeInvocationRecord(JSON.parse(saved));
       return Response.json({ ok: decoded.invocationId === record.invocationId, status: decoded.outcome.status });
     }
+    if (request.method === 'GET' && url.pathname === '/receipt-check') {
+      const crypto = createWebCryptoReceiptCrypto();
+      const keyPair = await globalThis.crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+      const zeroDigest = \`sha256:\${'0'.repeat(64)}\` as const;
+      const identity = createVerificationIdentity({
+        subject: { kind: 'unit', suite: 'steps/assess-request/run.test.ts', owner: 'steps/assess-request/run.ts' },
+        files: [{ path: 'steps/assess-request/run.ts', role: 'handler', digest: zeroDigest }],
+        runtime: {
+          node: 'workerd',
+          platform: 'workerd',
+          arch: 'wasm',
+          owenflowVersion: '0.1.0-rc.4',
+          runnerArgs: [],
+        },
+        policyDigest: zeroDigest,
+        toolVersion: '0.1.0-rc.4',
+      });
+      const receipt = await createVerificationReceipt({
+        identity,
+        verdict: { status: 'passed', exitCode: 0, durationMs: 5 },
+        provenance: {
+          recordedAt: '2026-12-30T00:00:00.000Z',
+          commit: 'a'.repeat(40),
+          tool: 'owenflow-check',
+          toolVersion: '0.1.0-rc.4',
+        },
+        crypto,
+        signing: { keyId: 'workerd-key', privateKey: keyPair.privateKey },
+      });
+      const store = new MemoryReceiptStore({ crypto });
+      await store.put(receipt);
+      const loaded = await store.get(receipt.identityDigest);
+      const verified = await verifyVerificationReceipt(loaded, {
+        crypto,
+        publicKey: keyPair.publicKey,
+        expectedIdentityDigest: receipt.identityDigest,
+      });
+      const tampered = await verifyVerificationReceipt(
+        { ...receipt, verdict: { ...receipt.verdict, durationMs: 6 } },
+        { crypto, publicKey: keyPair.publicKey },
+      );
+      return Response.json({
+        ok: verified.ok && verified.signatureVerified && !tampered.ok && tampered.code === 'receipt-digest-mismatch',
+        schema: receipt.schema,
+        expectedSchema: VERIFICATION_RECEIPT_SCHEMA,
+      });
+    }
     return starterWorker.fetch(request);
   },
 };
@@ -375,6 +430,10 @@ export default {
   assert.ok(
     fromInstalled.some((file) => file.endsWith('/dist/src/adapters/r2/index.js')),
     `Expected ${manager} workerd bundle to resolve R2 adapter entry from installed tarball.`,
+  );
+  assert.ok(
+    fromInstalled.some((file) => file.endsWith('/dist/src/verification/index.js')),
+    `Expected ${manager} workerd bundle to resolve verification entry from installed tarball.`,
   );
   const realWorkerdDir = realpathSync(workerdDir);
   for (const file of resolvedInputs) {
@@ -477,6 +536,11 @@ export default {
     if (recorded.status !== 200 || recordedBody.ok !== true || recordedBody.status !== 'succeeded') {
       throw new Error(\`Portable recording check failed on workerd: HTTP \${recorded.status} \${JSON.stringify(recordedBody)}\`);
     }
+    const receiptCheck = await APP.fetch('https://starter.test/receipt-check');
+    const receiptBody = await receiptCheck.json();
+    if (receiptCheck.status !== 200 || receiptBody.ok !== true || receiptBody.schema !== receiptBody.expectedSchema) {
+      throw new Error(\`Portable verification receipt check failed on workerd: HTTP \${receiptCheck.status} \${JSON.stringify(receiptBody)}\`);
+    }
   },
 };
 `);
@@ -548,7 +612,7 @@ try {
       const source = file.slice('dist/'.length).replace(/\.(?:js|d\.ts)$/u, '.ts');
       assert.ok(existsSync(join(root, source)), `Packed build output has no current source: ${file}`);
     }
-    assert.match(file, /^(?:README\.md|LICENSE|package\.json|dist\/src\/(?:core|recording|adapters\/r2|verification)\/.+\.(?:js|d\.ts)|tools\/(?:adapter-isolation|application-isolation|check|check-selection|declaration-isolation|npm-dependency-tree|test-isolation|policy|step-boundaries|step-dependency-report|step-scope)\.mjs)$/);
+    assert.match(file, /^(?:README\.md|LICENSE|package\.json|dist\/src\/(?:core|recording|adapters\/r2|verification)\/.+\.(?:js|d\.ts)|tools\/(?:adapter-isolation|application-isolation|check|check-selection|declaration-isolation|npm-dependency-tree|receipt-closure|receipt-store|test-isolation|policy|step-boundaries|step-dependency-report|step-scope)\.mjs)$/);
   }
   for (const target of Object.values(pkg.exports)) {
     if (typeof target === 'string') {
@@ -566,8 +630,12 @@ try {
   assert.equal(pkg.bin['owenflow-inspect'], undefined);
   assert.equal(pkg.exports['./adapters/filesystem'], undefined);
   assertNoInspectorInRuntime({ manifest, packedFiles: files });
-  for (const module of ['step-dependency-report', 'npm-dependency-tree']) {
-    assert.ok(files.has(`tools/${module}.mjs`), `Missing dependency reporting module ${module}`);
+  for (const module of ['step-dependency-report', 'npm-dependency-tree', 'receipt-store', 'receipt-closure']) {
+    assert.ok(files.has(`tools/${module}.mjs`), `Missing tool module ${module}`);
+  }
+  for (const module of ['identity', 'receipt', 'store', 'index']) {
+    assert.ok(files.has(`dist/src/verification/${module}.js`), `Missing dist/src/verification/${module}.js`);
+    assert.ok(files.has(`dist/src/verification/${module}.d.ts`), `Missing dist/src/verification/${module}.d.ts`);
   }
 
   // Negative controls for inspector-in-runtime guard.
@@ -683,7 +751,16 @@ export const revise: ReviseHandler = ({ inputs }) => ({ revised: { text: inputs.
 import { compileWorkflow, describeWorkflow, runWorkflow } from "@typicalday/owenflow";
 import type { TraceEvent } from "@typicalday/owenflow";
 import { StepDefinition } from "@typicalday/owenflow/step-api";
-import { planVerification } from "@typicalday/owenflow/verification";
+import {
+  MemoryReceiptStore,
+  VERIFICATION_IDENTITY_SCHEMA,
+  VERIFICATION_RECEIPT_SCHEMA,
+  createVerificationIdentity,
+  createVerificationReceipt,
+  createWebCryptoReceiptCrypto,
+  planVerification,
+  verifyVerificationReceipt,
+} from "@typicalday/owenflow/verification";
 import type { VerificationSuite } from "@typicalday/owenflow/verification";
 import { original, revised } from "./contract.js";
 import { revise } from "./steps/revise.js";
@@ -705,12 +782,36 @@ const suites: readonly VerificationSuite[] = [{ id: "revise-step", subjects: [{ 
 const plan = planVerification(workflow, suites, {
   baseline: { workflow, suites }, complete: true, changes: [{ kind: "implementation", step: "revise" }],
 });
+const receiptCrypto = createWebCryptoReceiptCrypto();
+const zeroDigest = \`sha256:\${"0".repeat(64)}\` as const;
+const receiptIdentity = createVerificationIdentity({
+  subject: { kind: "unit", suite: "steps/revise.test.ts", owner: "steps/revise.ts" },
+  files: [{ path: "steps/revise.ts", role: "handler", digest: zeroDigest }],
+  runtime: { node: "v22", platform: "linux", arch: "x64", owenflowVersion: "0.1.0-rc.4", runnerArgs: [] },
+  policyDigest: zeroDigest,
+  toolVersion: "0.1.0-rc.4",
+});
+const createdReceipt = await createVerificationReceipt({
+  identity: receiptIdentity,
+  verdict: { status: "passed", exitCode: 0, durationMs: 1 },
+  provenance: { recordedAt: "2026-12-30T00:00:00.000Z", commit: null, tool: "owenflow-check", toolVersion: "0.1.0-rc.4" },
+  crypto: receiptCrypto,
+});
+const receiptStore = new MemoryReceiptStore({ crypto: receiptCrypto });
+await receiptStore.put(createdReceipt);
+const verifiedReceipt = await verifyVerificationReceipt(await receiptStore.get(createdReceipt.identityDigest), {
+  crypto: receiptCrypto,
+  expectedIdentityDigest: createdReceipt.identityDigest,
+});
 if (text !== "Owenflow" || describeWorkflow(workflow).steps.length !== 1 ||
     events.length !== 2 || events[0] !== result.trace[0] || events[1] !== result.trace[1] ||
     result.trace[0]?.inputs[0]?.artifactName !== "quote.original" ||
     result.trace[1]?.outputs[0]?.artifactName !== "quote.revised" ||
     result.trace[1]?.outputs[0]?.source.kind !== "step" || plan.mode !== "selective" ||
-    plan.selected[0]?.id !== "revise-step") {
+    plan.selected[0]?.id !== "revise-step" ||
+    receiptIdentity.schema !== VERIFICATION_IDENTITY_SCHEMA ||
+    createdReceipt.schema !== VERIFICATION_RECEIPT_SCHEMA ||
+    !verifiedReceipt.ok) {
   throw new Error("Unexpected output from isolated Owenflow consumer");
 }
 console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: plan.selected[0]?.id }));
@@ -877,7 +978,13 @@ void [sink, list];
 
       // Trusted owenflow-check and owenflow-policy against a committed baseline.
       const starterBase = commitFixture(starterDir, listCommitableFiles(starterDir));
-      run(check, ['--full', '--base', starterBase], starterDir, 'inherit');
+      const starterReceiptStore = join(scratch, `starter-receipts-${manager}`);
+      run(check, ['--full', '--base', starterBase, '--receipt-store', starterReceiptStore, '--write-receipts'], starterDir, 'inherit');
+      const starterReceiptPlan = JSON.parse(run(check, [
+        '--plan', '--json', '--full', '--base', starterBase, '--receipt-store', starterReceiptStore, '--use-receipts',
+      ], starterDir));
+      assert.equal(starterReceiptPlan.receipts?.summary?.reused, 4);
+      assert.equal(starterReceiptPlan.receipts?.summary?.toRun, 0);
 
       const assessStep = 'steps/assess-request/run.ts';
       const assessPath = join(starterDir, assessStep);

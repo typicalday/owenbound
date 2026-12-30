@@ -31,7 +31,9 @@ const workerdSuite = 'examples/normalize-message/normalize-message.test.ts';
 // These platform suites exercise the framework without importing application code.
 const independentPlatformTests = new Set([
   'test/typed-declarations.test.ts', 'test/workflow.test.ts', 'test/verification.test.ts',
-  '.dev/check-selection.test.mjs', '.dev/pr-scope.test.mjs', '.dev/step-boundaries.test.mjs',
+  'test/verification-receipts.test.ts',
+  '.dev/check-selection.test.mjs', '.dev/check-receipts.test.mjs', '.dev/receipt-store.test.mjs',
+  '.dev/pr-scope.test.mjs', '.dev/step-boundaries.test.mjs',
   '.dev/npm-dependency-tree.test.mjs', '.dev/step-dependency-report.test.mjs',
   'test/recording.test.ts', 'test/r2-recording.test.ts', '.dev/runtime-boundaries.test.mjs',
   '.dev/workerd/smoke.test.mjs', 'packages/inspect/test/inspector.test.mjs',
