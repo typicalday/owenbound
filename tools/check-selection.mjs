@@ -1,7 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, globSync, lstatSync, openSync, readFileSync, readlinkSync } from 'node:fs';
+import {
+  closeSync, constants, existsSync, fstatSync, globSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync, statSync,
+} from 'node:fs';
 import { join, posix } from 'node:path';
+
+const stepScopeUrl = new URL('./step-scope.mjs', import.meta.url);
+const stepScopeModule = existsSync(stepScopeUrl) ? await import(stepScopeUrl.href) : null;
 
 export const verificationPlanSchema = 'owenflow.verification-plan.v1';
 
@@ -327,7 +332,43 @@ function isSafeDocCandidate(root, file) {
   return stat.isFile() && (stat.mode & 0o111) === 0;
 }
 
-function planChecksDetailed(root, { base, full = false, examples = false } = {}) {
+export function resolveCheckScope(root, app) {
+  if (app === undefined) {
+    if (stepScopeModule) {
+      const scope = stepScopeModule.resolveAppScope(root, undefined);
+      return { ...scope, app: null };
+    }
+    const rootStat = statSync(root, { throwIfNoEntry: false });
+    if (!rootStat?.isDirectory()) {
+      throw new Error('Provide an existing checkout root directory.');
+    }
+    const realRoot = realpathSync(root);
+    return {
+      checkoutRoot: realRoot,
+      appRoot: realRoot,
+      appPrefix: '',
+      toRepoPath: (path) => path,
+      extraOutputs: [],
+      app: null,
+    };
+  }
+  if (!stepScopeModule) {
+    throw new Error('Missing tools/step-scope.mjs required for --app scope resolution.');
+  }
+  const toplevel = stepScopeModule.gitToplevel(root);
+  if (toplevel && realpathSync(root) !== realpathSync(toplevel)) {
+    throw new Error('Provide the repository checkout root when using --app <root-rel>.');
+  }
+  const scope = stepScopeModule.resolveAppScope(root, app);
+  return { ...scope, app };
+}
+
+function planChecksDetailed(root, { base, full = false, examples = false, app } = {}) {
+  if (app !== undefined && examples) {
+    throw new Error('--app cannot be combined with examples mode.');
+  }
+  const scope = resolveCheckScope(root, app);
+  const targetRoot = scope.appRoot;
   let baseline;
   let changed;
   const all = (fallbackReasons) => ({
@@ -341,8 +382,8 @@ function planChecksDetailed(root, { base, full = false, examples = false } = {})
   });
   const singleFallback = (code, message) => all([{ code, message }]);
   try {
-    baseline = checkBaseline(root, base);
-    changed = changedPaths(root, baseline, { examples });
+    baseline = checkBaseline(targetRoot, base);
+    changed = changedPaths(targetRoot, baseline, { examples });
   } catch (error) {
     return full
       ? singleFallback('explicit-full', 'Full verification explicitly requested')
@@ -358,19 +399,19 @@ function planChecksDetailed(root, { base, full = false, examples = false } = {})
   }
 
   try {
-    const { treeRoot } = gitCheckout(root);
+    const { treeRoot } = gitCheckout(targetRoot);
     need(!entries(git(treeRoot, 'ls-files', '-v', '-z')).some((entry) => /^[a-zS] /u.test(entry)),
       'The checkout has hidden tracked paths', 'hidden-tracked-paths');
     need(git(treeRoot, 'ls-files', '--unmerged', '-z') === '',
       'The checkout has unresolved merge paths', 'unmerged-paths');
     let inventory;
     try {
-      inventory = baselineInventory(root, baseline, examples);
+      inventory = baselineInventory(targetRoot, baseline, examples);
     } catch (error) {
       throw error instanceof PlanFallback ? error : new PlanFallback('invalid-baseline-inventory', error.message);
     }
     const enrolled = new Set(inventory.suites);
-    const unenrolled = discoverTests(root, examples ? 'examples' : '.').filter((file) => !enrolled.has(file));
+    const unenrolled = discoverTests(targetRoot, examples ? 'examples' : '.').filter((file) => !enrolled.has(file));
     need(unenrolled.length === 0,
       `Unenrolled suites require full verification: ${unenrolled.join(', ')}`, 'unenrolled-suites');
     const selected = new Map();
@@ -382,7 +423,7 @@ function planChecksDetailed(root, { base, full = false, examples = false } = {})
     for (const file of changed) {
       if (/^(?:README\.md|docs\/(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+\.md)$/u.test(file) ||
         examples && /^examples\/(?:[a-zA-Z0-9_.-]+\/)+README\.md$/u.test(file)) {
-        if (!isSafeDocCandidate(root, file)) {
+        if (!isSafeDocCandidate(targetRoot, file)) {
           return singleFallback('doc-file-changed-type', `Documentation path has unsupported file type: ${file}`);
         }
         continue;
@@ -392,7 +433,7 @@ function planChecksDetailed(root, { base, full = false, examples = false } = {})
       if (!handler && !workflow && !enrolled.has(file)) {
         return singleFallback('unclassified-path-changed', `Changed path requires the full suite: ${file}`);
       }
-      if (!isRegularCandidate(root, file)) {
+      if (!isRegularCandidate(targetRoot, file)) {
         return singleFallback('enrolled-file-changed-type', `Enrolled file was removed or changed file type: ${file}`);
       }
       if (enrolled.has(file)) select(file, 'registered-test-changed', `Registered test changed: ${file}`);
@@ -411,7 +452,7 @@ function planChecksDetailed(root, { base, full = false, examples = false } = {})
       }
     }
     for (const suite of inventory.suites) {
-      need(isRegularCandidate(root, suite),
+      need(isRegularCandidate(targetRoot, suite),
         `Enrolled candidate suite is missing or has changed file type: ${suite}`, 'enrolled-suite-changed-type');
     }
     return {
@@ -463,30 +504,119 @@ export function fullSuites(root, manifest = policyFilename) {
   return [...new Set([...suites, ...discoverTests(root, app)])].sort();
 }
 
+const REMOTE_AUTH_ENV_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const REMOTE_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+function sanitizeRemoteUrlSync(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('--remote-receipt-store must be a valid https:// or http://localhost URL');
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('--remote-receipt-store URL must not contain embedded credentials');
+  }
+  if (parsed.search !== '' || parsed.hash !== '') {
+    throw new Error('--remote-receipt-store URL must not contain query parameters or fragments');
+  }
+  const protocol = parsed.protocol.toLowerCase();
+  const hostname = parsed.hostname.toLowerCase();
+  if (protocol === 'http:') {
+    if (!REMOTE_LOOPBACK_HOSTS.has(hostname)) {
+      throw new Error(`--remote-receipt-store refuses non-HTTPS remote URL (${parsed.origin}); use https:// or a localhost URL`);
+    }
+  } else if (protocol !== 'https:') {
+    throw new Error(`--remote-receipt-store requires https:// or http://localhost URL (got ${protocol})`);
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/u, '')}`;
+}
+
 export function normalizeReceiptOptions(options = {}) {
   const receiptStore = options.receiptStore ?? options['receipt-store'];
+  const remoteReceiptStoreRaw = options.remoteReceiptStore ?? options['remote-receipt-store'];
+  const remoteReceiptAuthEnv = options.remoteReceiptAuthEnv ?? options['remote-receipt-auth-env'];
+  const allowUnsignedRemote = Boolean(options.allowUnsignedRemote ?? options['allow-unsigned-remote']);
   const useReceipts = Boolean(options.useReceipts ?? options['use-receipts']);
   const writeReceipts = Boolean(options.writeReceipts ?? options['write-receipts']);
   const verifyKey = options.verifyKey ?? options['verify-key'];
   const signKey = options.signKey ?? options['sign-key'];
 
-  if (useReceipts && !receiptStore) {
-    throw new Error('--use-receipts requires --receipt-store <dir>');
+  if (receiptStore !== undefined && (typeof receiptStore !== 'string' || receiptStore.trim().length === 0)) {
+    throw new Error('--receipt-store requires a non-empty directory path');
   }
-  if (writeReceipts && !receiptStore) {
-    throw new Error('--write-receipts requires --receipt-store <dir>');
-  }
-  if (verifyKey && (!receiptStore || !useReceipts)) {
-    throw new Error('--verify-key requires --use-receipts and --receipt-store <dir>');
-  }
-  if (signKey && (!receiptStore || !writeReceipts)) {
-    throw new Error('--sign-key requires --write-receipts and --receipt-store <dir>');
+  if (remoteReceiptStoreRaw !== undefined && (typeof remoteReceiptStoreRaw !== 'string' || remoteReceiptStoreRaw.trim().length === 0)) {
+    throw new Error('--remote-receipt-store requires a non-empty https:// or http://localhost URL');
   }
 
-  const enabled = Boolean(receiptStore || useReceipts || writeReceipts || verifyKey || signKey);
+  const remoteReceiptStore = remoteReceiptStoreRaw !== undefined ? sanitizeRemoteUrlSync(remoteReceiptStoreRaw) : null;
+  const hasStore = Boolean(receiptStore || remoteReceiptStore);
+
+  if (useReceipts && !hasStore) {
+    throw new Error('--use-receipts requires --receipt-store <dir> or --remote-receipt-store <url>');
+  }
+  if (writeReceipts && !hasStore) {
+    throw new Error('--write-receipts requires --receipt-store <dir> or --remote-receipt-store <url>');
+  }
+  if (verifyKey && (!hasStore || !useReceipts)) {
+    throw new Error('--verify-key requires --use-receipts and --receipt-store <dir> or --remote-receipt-store <url>');
+  }
+  if (signKey && (!hasStore || !writeReceipts)) {
+    throw new Error('--sign-key requires --write-receipts and --receipt-store <dir> or --remote-receipt-store <url>');
+  }
+  if (remoteReceiptAuthEnv !== undefined) {
+    if (!remoteReceiptStore) {
+      throw new Error('--remote-receipt-auth-env requires --remote-receipt-store <url>');
+    }
+    if (typeof remoteReceiptAuthEnv !== 'string' || !REMOTE_AUTH_ENV_PATTERN.test(remoteReceiptAuthEnv)) {
+      throw new Error('--remote-receipt-auth-env must be a valid environment variable name');
+    }
+  }
+  if (allowUnsignedRemote && !remoteReceiptStore) {
+    throw new Error('--allow-unsigned-remote requires --remote-receipt-store <url>');
+  }
+  if (allowUnsignedRemote && verifyKey) {
+    throw new Error('--allow-unsigned-remote cannot be combined with --verify-key');
+  }
+  if (remoteReceiptStore) {
+    if (useReceipts && !verifyKey && !allowUnsignedRemote) {
+      throw new Error('--remote-receipt-store with --use-receipts requires --verify-key <pub.pem> or explicit --allow-unsigned-remote');
+    }
+    if (!useReceipts && writeReceipts && !signKey && !allowUnsignedRemote) {
+      throw new Error('--remote-receipt-store with --write-receipts requires --sign-key <priv.pem> or explicit --allow-unsigned-remote');
+    }
+    if (!useReceipts && !writeReceipts && !allowUnsignedRemote) {
+      throw new Error(
+        '--remote-receipt-store requires --verify-key <pub.pem> (with --use-receipts), --sign-key <priv.pem> (with --write-receipts), or explicit --allow-unsigned-remote',
+      );
+    }
+  }
+
+  const storeKind = receiptStore && remoteReceiptStore
+    ? 'composite'
+    : remoteReceiptStore
+      ? 'remote'
+      : receiptStore
+        ? 'local'
+        : null;
+
+  const enabled = Boolean(
+    receiptStore ||
+    remoteReceiptStore ||
+    remoteReceiptAuthEnv ||
+    allowUnsignedRemote ||
+    useReceipts ||
+    writeReceipts ||
+    verifyKey ||
+    signKey,
+  );
   return {
     enabled,
+    storeKind,
     receiptStore: receiptStore ?? null,
+    remoteReceiptStore,
+    remoteReceiptAuthEnv: remoteReceiptAuthEnv ?? null,
+    allowUnsignedRemote,
     useReceipts,
     writeReceipts,
     verifyKey: verifyKey ?? null,
@@ -497,18 +627,32 @@ export function normalizeReceiptOptions(options = {}) {
 export async function evaluateVerificationReceipts(root, files, options = {}) {
   const config = normalizeReceiptOptions(options);
   if (!config.enabled) return null;
+  const scope = resolveCheckScope(root, options.app);
 
-  const { createFileReceiptStore, loadEd25519PublicKey, loadEd25519PrivateKey, nodeReceiptCrypto } =
-    await import('./receipt-store.mjs');
+  const { createConfiguredReceiptStore, nodeReceiptCrypto } = await import('./receipt-store.mjs');
   const { computeSubjectClosures } = await import('./receipt-closure.mjs');
 
-  const store = createFileReceiptStore(config.receiptStore, { crypto: nodeReceiptCrypto });
-  const loadedVerifyKey = config.verifyKey ? loadEd25519PublicKey(config.verifyKey) : null;
-  const loadedSignKey = config.signKey ? loadEd25519PrivateKey(config.signKey) : null;
+  const {
+    store,
+    storeKind,
+    localStore,
+    remoteStore,
+    verifyKey: loadedVerifyKey,
+    signKey: loadedSignKey,
+  } = createConfiguredReceiptStore(config, {
+    root: scope.checkoutRoot,
+    app: options.app,
+    crypto: nodeReceiptCrypto,
+    ...(options.env !== undefined ? { env: options.env } : {}),
+    ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+    ...(options.remoteTimeoutMs !== undefined ? { timeoutMs: options.remoteTimeoutMs } : {}),
+    ...(options.remoteMaxBytes !== undefined ? { maxBytes: options.remoteMaxBytes } : {}),
+  });
 
   const closureBatch = await computeSubjectClosures(root, files, {
     examples: Boolean(options.examples),
     crypto: nodeReceiptCrypto,
+    app: options.app,
   });
 
   const lintFailed = options.lintStatus !== undefined && options.lintStatus !== 'passed';
@@ -597,7 +741,10 @@ export async function evaluateVerificationReceipts(root, files, options = {}) {
   return {
     plan: {
       enabled: true,
-      store: store.rootDir,
+      storeKind,
+      store: localStore ? localStore.rootDir : null,
+      remote: remoteStore ? remoteStore.baseUrl : null,
+      allowUnsignedRemote: config.allowUnsignedRemote,
       useReceipts: config.useReceipts,
       writeReceipts: config.writeReceipts,
       requireSignature: Boolean(loadedVerifyKey),
@@ -641,7 +788,8 @@ export function reportPlan(plan, files, receiptEvaluation = null) {
   for (const file of plan.deferred) console.log(`Defer ${file}`);
 }
 
-export async function collectStepDependencyReport(root, plan, { examples = false } = {}) {
+export async function collectStepDependencyReport(root, plan, { examples = false, app } = {}) {
+  const scope = resolveCheckScope(root, app);
   const triggers = (plan.changed ?? []).filter(isDependencyTrigger).sort();
   if (triggers.length === 0) {
     return { triggered: false, triggers: [], available: false, affectedSteps: [], limitations: [] };
@@ -665,7 +813,7 @@ export async function collectStepDependencyReport(root, plan, { examples = false
   }
   try {
     const { buildStepDependencyReport } = await import('./step-dependency-report.mjs');
-    const report = buildStepDependencyReport(root, { baseline: plan.baseline, changed: plan.changed, examples });
+    const report = buildStepDependencyReport(scope.appRoot, { baseline: plan.baseline, changed: plan.changed, examples });
     return {
       triggered: true,
       triggers,
@@ -686,8 +834,8 @@ export async function collectStepDependencyReport(root, plan, { examples = false
 
 // This diagnostic runs before lint so rejected changes can still be explained.
 // It never supplies suites to the test selector or authorizes an import.
-export async function reportStepDependencies(root, plan, { examples = false } = {}) {
-  const report = await collectStepDependencyReport(root, plan, { examples });
+export async function reportStepDependencies(root, plan, { examples = false, app } = {}) {
+  const report = await collectStepDependencyReport(root, plan, { examples, app });
   if (!report.triggered) return;
   const line = (value) => JSON.stringify(String(value)).slice(1, -1);
   console.log('Step dependency report (advisory)');
@@ -714,12 +862,13 @@ async function runApplicationLint(root) {
 }
 
 export async function buildVerificationPlan(root, options = {}) {
-  const { base, full = false, examples = false } = options;
+  const { base, full = false, examples = false, app } = options;
+  const scope = resolveCheckScope(root, app);
   const receiptConfig = normalizeReceiptOptions(options);
-  const detailed = planChecksDetailed(root, { base, full, examples });
-  const candidate = candidateStatus(root, { examples });
-  const dependencyReport = await collectStepDependencyReport(root, detailed, { examples });
-  const lint = await runApplicationLint(root);
+  const detailed = planChecksDetailed(root, { base, full, examples, app });
+  const candidate = candidateStatus(scope.appRoot, { examples });
+  const dependencyReport = await collectStepDependencyReport(root, detailed, { examples, app });
+  const lint = await runApplicationLint(scope.appRoot);
 
   const coverageLimitations = new Set();
   if (!detailed.baseline) coverageLimitations.add('Baseline comparison is unavailable');
@@ -739,13 +888,13 @@ export async function buildVerificationPlan(root, options = {}) {
   if (detailed.mode === 'full') {
     let files;
     try {
-      files = fullSuites(root);
+      files = fullSuites(scope.appRoot);
       enrolledSuites = files.length;
     } catch (error) {
       coverageLimitations.add(`Full suite inventory unavailable: ${error instanceof Error ? error.message : String(error)}`);
       enrolledSuites = null;
       try {
-        files = discoverTests(root);
+        files = discoverTests(scope.appRoot);
       } catch {
         files = [];
       }
@@ -761,7 +910,7 @@ export async function buildVerificationPlan(root, options = {}) {
     const evaluated = await evaluateVerificationReceipts(
       root,
       selected.map(({ file }) => file),
-      { ...options, lintStatus: lint.status },
+      { ...options, app, lintStatus: lint.status },
     );
     receiptsSection = evaluated.plan;
   }
@@ -803,11 +952,12 @@ export function runTests(root, files) {
 }
 
 export async function runTestsWithReceipts(root, receiptEvaluation, options = {}) {
+  const scope = resolveCheckScope(root, options.app);
   const { filesToRun, store, signKey, closureBatch, plan } = receiptEvaluation;
   if (filesToRun.length === 0) return { executed: [], written: [], skippedWrite: [] };
 
   if (!plan.writeReceipts) {
-    runTests(root, filesToRun);
+    runTests(scope.appRoot, filesToRun);
     return { executed: [...filesToRun], written: [], skippedWrite: [] };
   }
 
@@ -820,7 +970,7 @@ export async function runTestsWithReceipts(root, receiptEvaluation, options = {}
 
   for (const file of filesToRun) {
     const started = performance.now();
-    runTests(root, [file]);
+    runTests(scope.appRoot, [file]);
     const durationMs = Math.max(0, Math.round((performance.now() - started) * 100) / 100);
     executed.push(file);
 
@@ -838,6 +988,7 @@ export async function runTestsWithReceipts(root, receiptEvaluation, options = {}
     const postBatch = await computeSubjectClosures(root, [file], {
       examples: Boolean(options.examples),
       crypto: nodeReceiptCrypto,
+      app: options.app,
     });
     const postClosure = postBatch.closures.get(file);
     if (

@@ -24,6 +24,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { resolveAppScope } from './step-scope.mjs';
 
 const distVerificationUrl = new URL('../dist/src/verification/index.js', import.meta.url);
 const srcVerificationUrl = new URL('../src/verification/index.ts', import.meta.url);
@@ -32,11 +33,18 @@ const verificationCore = await import(
 );
 
 export const {
+  CompositeReceiptStore,
+  DEFAULT_HTTP_RECEIPT_MAX_BYTES,
+  DEFAULT_HTTP_RECEIPT_TIMEOUT_MS,
+  DEFAULT_R2_RECEIPT_MAX_BYTES,
+  HttpReceiptStore,
+  R2ReceiptStore,
   VERIFICATION_IDENTITY_SCHEMA,
   VERIFICATION_RECEIPT_SCHEMA,
   VERIFICATION_RECEIPT_SIGNATURE_PREFIX,
   ReceiptConflictError,
   ReceiptIntegrityError,
+  ReceiptTransportError,
   assertSha256Digest,
   canonicalJson,
   canonicalizeVerificationIdentity,
@@ -47,8 +55,13 @@ export const {
   decodeVerificationReceipt,
   extractSha256Hex,
   isSha256Digest,
+  normalizeReceiptKeyPrefix,
+  normalizeRemoteReceiptTrustPolicy,
+  receiptObjectKey,
   receiptSigningMessage,
   receiptsEquivalentForPut,
+  sanitizeRemoteStoreUrl,
+  validateHttpReceiptBaseUrl,
   validateVerificationIdentity,
   verifyVerificationReceipt,
 } = verificationCore;
@@ -422,4 +435,152 @@ export class FileReceiptStore {
 
 export function createFileReceiptStore(storeDir, options = {}) {
   return new FileReceiptStore(storeDir, options);
+}
+
+const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const HEADER_CRLF_PATTERN = /[\r\n]/u;
+
+export function validateRemoteAuthEnvName(envVarName) {
+  if (typeof envVarName !== 'string' || !ENV_VAR_NAME_PATTERN.test(envVarName)) {
+    throw new Error('--remote-receipt-auth-env must be a valid environment variable name');
+  }
+  return envVarName;
+}
+
+export function readRemoteAuthHeaderFromEnv(envVarName, env = process.env) {
+  const name = validateRemoteAuthEnvName(envVarName);
+  const value = env?.[name];
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`Environment variable ${name} referenced by --remote-receipt-auth-env is unset or empty`);
+  }
+  if (HEADER_CRLF_PATTERN.test(value)) {
+    throw new Error(`Environment variable ${name} referenced by --remote-receipt-auth-env contains invalid header characters`);
+  }
+  return value;
+}
+
+export function createRemoteReceiptStore(options = {}) {
+  const {
+    baseUrl,
+    trust,
+    authorization,
+    authEnv,
+    env = process.env,
+    headers,
+    timeoutMs,
+    maxBytes,
+    fetch: fetchImpl,
+    crypto = nodeReceiptCrypto,
+  } = options;
+  if (authorization !== undefined && authEnv !== undefined) {
+    throw new TypeError('Provide either authorization or authEnv for remote receipt store, not both');
+  }
+  const resolvedAuth = authEnv !== undefined ? readRemoteAuthHeaderFromEnv(authEnv, env) : authorization;
+  return new HttpReceiptStore({
+    baseUrl,
+    crypto,
+    trust,
+    ...(resolvedAuth !== undefined ? { authorization: resolvedAuth } : {}),
+    ...(headers !== undefined ? { headers } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
+    ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
+  });
+}
+
+export function createCompositeReceiptStore(options = {}) {
+  const {
+    local,
+    remote,
+    trust,
+    backfillLocal,
+    crypto = nodeReceiptCrypto,
+  } = options;
+  return new CompositeReceiptStore({
+    local,
+    remote,
+    crypto,
+    trust,
+    ...(backfillLocal !== undefined ? { backfillLocal } : {}),
+  });
+}
+
+function resolveOptionalPath(baseDir, inputPath) {
+  if (!inputPath) return null;
+  return baseDir ? resolve(baseDir, inputPath) : resolve(inputPath);
+}
+
+export function createConfiguredReceiptStore(config, options = {}) {
+  const {
+    root,
+    app,
+    crypto = nodeReceiptCrypto,
+    env = process.env,
+    fetch: fetchImpl,
+    timeoutMs,
+    maxBytes,
+  } = options;
+  const scope = root !== undefined ? resolveAppScope(root, app) : null;
+  const pathBase = scope ? scope.checkoutRoot : undefined;
+
+  const verifyKeyPath = resolveOptionalPath(pathBase, config.verifyKey);
+  const signKeyPath = resolveOptionalPath(pathBase, config.signKey);
+  const localStorePath = resolveOptionalPath(pathBase, config.receiptStore);
+
+  const loadedVerifyKey = verifyKeyPath ? loadEd25519PublicKey(verifyKeyPath) : null;
+  const loadedSignKey = signKeyPath ? loadEd25519PrivateKey(signKeyPath) : null;
+
+  const localStore = localStorePath ? createFileReceiptStore(localStorePath, { crypto }) : null;
+  let remoteStore = null;
+  let trust = null;
+
+  if (config.remoteReceiptStore) {
+    if (loadedVerifyKey) {
+      trust = { publicKey: loadedVerifyKey.publicKey };
+    } else if (config.allowUnsignedRemote) {
+      trust = { allowUnsigned: true };
+    } else if (loadedSignKey) {
+      trust = { publicKey: loadedSignKey.publicKey };
+    } else {
+      throw new Error(
+        '--remote-receipt-store requires --verify-key <pub.pem>, --sign-key <priv.pem>, or explicit --allow-unsigned-remote',
+      );
+    }
+
+    remoteStore = createRemoteReceiptStore({
+      baseUrl: config.remoteReceiptStore,
+      trust,
+      ...(config.remoteReceiptAuthEnv ? { authEnv: config.remoteReceiptAuthEnv } : {}),
+      env,
+      crypto,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(maxBytes !== undefined ? { maxBytes } : {}),
+      ...(fetchImpl !== undefined ? { fetch: fetchImpl } : {}),
+    });
+  }
+
+  let store;
+  let storeKind;
+  if (localStore && remoteStore) {
+    store = createCompositeReceiptStore({ local: localStore, remote: remoteStore, trust, crypto });
+    storeKind = 'composite';
+  } else if (remoteStore) {
+    store = remoteStore;
+    storeKind = 'remote';
+  } else if (localStore) {
+    store = localStore;
+    storeKind = 'local';
+  } else {
+    throw new Error('A receipt store (--receipt-store or --remote-receipt-store) is required');
+  }
+
+  return {
+    store,
+    storeKind,
+    localStore,
+    remoteStore,
+    verifyKey: loadedVerifyKey,
+    signKey: loadedSignKey,
+    trust,
+  };
 }

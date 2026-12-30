@@ -12,7 +12,7 @@ import {
 import { isBuiltin } from 'node:module';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { git, gitCheckout } from './check-selection.mjs';
+import { git, gitCheckout, resolveCheckScope } from './check-selection.mjs';
 import {
   computeIdentityDigest,
   createVerificationIdentity,
@@ -672,8 +672,9 @@ function evaluateSubjectDirtyState({
  * Compute per-subject AST closure, content hashes, identity documents, identity digests,
  * and fail-closed dirty/untracked status for a set of suites under an Owenflow application root.
  */
-export async function computeSubjectClosures(root, suiteFiles, { examples = false, crypto = nodeReceiptCrypto } = {}) {
-  const appRoot = resolve(root);
+export async function computeSubjectClosures(root, suiteFiles, { examples = false, crypto = nodeReceiptCrypto, app } = {}) {
+  const scope = resolveCheckScope(root, app);
+  const appRoot = scope.appRoot;
   const gitState = inspectGitState(appRoot, { examples });
   const treeRoot = gitState.treeRoot;
   const appPrefix = gitState.prefix;
