@@ -288,7 +288,10 @@ import { createInvocationRecorder } from '@typicalday/owenflow/recording';
 import { decodeInvocationRecord } from '@typicalday/owenflow/recording/format';
 import { r2RecordingSink } from '@typicalday/owenflow/adapters/r2';
 import {
+  CompositeReceiptStore,
+  HttpReceiptStore,
   MemoryReceiptStore,
+  R2ReceiptStore,
   VERIFICATION_RECEIPT_SCHEMA,
   createVerificationIdentity,
   createVerificationReceipt,
@@ -357,11 +360,11 @@ export default {
           node: 'workerd',
           platform: 'workerd',
           arch: 'wasm',
-          owenflowVersion: '0.1.0-rc.4',
+          owenflowVersion: '0.1.0-rc.5',
           runnerArgs: [],
         },
         policyDigest: zeroDigest,
-        toolVersion: '0.1.0-rc.4',
+        toolVersion: '0.1.0-rc.5',
       });
       const receipt = await createVerificationReceipt({
         identity,
@@ -370,14 +373,74 @@ export default {
           recordedAt: '2026-12-30T00:00:00.000Z',
           commit: 'a'.repeat(40),
           tool: 'owenflow-check',
-          toolVersion: '0.1.0-rc.4',
+          toolVersion: '0.1.0-rc.5',
         },
         crypto,
         signing: { keyId: 'workerd-key', privateKey: keyPair.privateKey },
       });
-      const store = new MemoryReceiptStore({ crypto });
-      await store.put(receipt);
-      const loaded = await store.get(receipt.identityDigest);
+
+      // 1. HttpReceiptStore over injected fetch.
+      const httpObjects = new Map<string, string>();
+      const httpStore = new HttpReceiptStore({
+        baseUrl: 'https://receipts.workerd.test/cache',
+        crypto,
+        trust: { publicKey: keyPair.publicKey },
+        fetch: async (input, init) => {
+          const target = typeof input === 'string' ? input : input.href;
+          const method = init?.method ?? 'GET';
+          if (method === 'PUT') {
+            if (httpObjects.has(target)) return new Response(null, { status: 412 });
+            httpObjects.set(target, String(init?.body ?? ''));
+            return new Response(null, { status: 201 });
+          }
+          if (method === 'GET') {
+            const body = httpObjects.get(target);
+            return body === undefined ? new Response(null, { status: 404 }) : new Response(body, { status: 200 });
+          }
+          return new Response(null, { status: httpObjects.has(target) ? 200 : 404 });
+        },
+      });
+      const httpPut = await httpStore.put(receipt);
+      const httpHit = await httpStore.lookup(receipt.identityDigest);
+
+      // 2. Structural R2ReceiptStore (zero SDK).
+      const r2Objects = new Map<string, string>();
+      const r2Store = new R2ReceiptStore({
+        bucket: {
+          async head(key) {
+            const value = r2Objects.get(key);
+            return value === undefined ? null : { size: value.length };
+          },
+          async get(key) {
+            const value = r2Objects.get(key);
+            return value === undefined ? null : { size: value.length, async text() { return value; } };
+          },
+          async put(key, value, options) {
+            if (options?.onlyIf?.get('If-None-Match') !== '*') throw new Error('Expected conditional R2 put');
+            if (r2Objects.has(key)) return null;
+            r2Objects.set(key, value);
+            return { key };
+          },
+        },
+        crypto,
+        trust: { publicKey: keyPair.publicKey },
+        prefix: 'workerd',
+      });
+      const r2Put = await r2Store.put(receipt);
+      const r2Hit = await r2Store.lookup(receipt.identityDigest);
+
+      // 3. CompositeReceiptStore: local-first trust-checked read-through from R2 + backfill into MemoryReceiptStore.
+      const localMem = new MemoryReceiptStore({ crypto });
+      const compositeStore = new CompositeReceiptStore({
+        local: localMem,
+        remote: r2Store,
+        crypto,
+        trust: { publicKey: keyPair.publicKey },
+      });
+      const compositeHit = await compositeStore.lookup(receipt.identityDigest);
+      const backfilled = await localMem.has(receipt.identityDigest);
+
+      const loaded = await localMem.get(receipt.identityDigest);
       const verified = await verifyVerificationReceipt(loaded, {
         crypto,
         publicKey: keyPair.publicKey,
@@ -388,7 +451,20 @@ export default {
         { crypto, publicKey: keyPair.publicKey },
       );
       return Response.json({
-        ok: verified.ok && verified.signatureVerified && !tampered.ok && tampered.code === 'receipt-digest-mismatch',
+        ok:
+          httpPut.status === 'written' &&
+          httpHit.status === 'hit' &&
+          httpHit.signatureVerified &&
+          r2Put.status === 'written' &&
+          r2Hit.status === 'hit' &&
+          r2Hit.signatureVerified &&
+          compositeHit.status === 'hit' &&
+          compositeHit.signatureVerified &&
+          backfilled &&
+          verified.ok &&
+          verified.signatureVerified &&
+          !tampered.ok &&
+          tampered.code === 'receipt-digest-mismatch',
         schema: receipt.schema,
         expectedSchema: VERIFICATION_RECEIPT_SCHEMA,
       });
@@ -633,7 +709,7 @@ try {
   for (const module of ['step-dependency-report', 'npm-dependency-tree', 'receipt-store', 'receipt-closure']) {
     assert.ok(files.has(`tools/${module}.mjs`), `Missing tool module ${module}`);
   }
-  for (const module of ['identity', 'receipt', 'store', 'index']) {
+  for (const module of ['identity', 'receipt', 'store', 'http-store', 'r2-store', 'composite-store', 'index']) {
     assert.ok(files.has(`dist/src/verification/${module}.js`), `Missing dist/src/verification/${module}.js`);
     assert.ok(files.has(`dist/src/verification/${module}.d.ts`), `Missing dist/src/verification/${module}.d.ts`);
   }
@@ -752,7 +828,10 @@ import { compileWorkflow, describeWorkflow, runWorkflow } from "@typicalday/owen
 import type { TraceEvent } from "@typicalday/owenflow";
 import { StepDefinition } from "@typicalday/owenflow/step-api";
 import {
+  CompositeReceiptStore,
+  HttpReceiptStore,
   MemoryReceiptStore,
+  R2ReceiptStore,
   VERIFICATION_IDENTITY_SCHEMA,
   VERIFICATION_RECEIPT_SCHEMA,
   createVerificationIdentity,
@@ -761,7 +840,7 @@ import {
   planVerification,
   verifyVerificationReceipt,
 } from "@typicalday/owenflow/verification";
-import type { VerificationSuite } from "@typicalday/owenflow/verification";
+import type { RemoteReceiptTrustPolicy, VerificationSuite } from "@typicalday/owenflow/verification";
 import { original, revised } from "./contract.js";
 import { revise } from "./steps/revise.js";
 
@@ -787,17 +866,36 @@ const zeroDigest = \`sha256:\${"0".repeat(64)}\` as const;
 const receiptIdentity = createVerificationIdentity({
   subject: { kind: "unit", suite: "steps/revise.test.ts", owner: "steps/revise.ts" },
   files: [{ path: "steps/revise.ts", role: "handler", digest: zeroDigest }],
-  runtime: { node: "v22", platform: "linux", arch: "x64", owenflowVersion: "0.1.0-rc.4", runnerArgs: [] },
+  runtime: { node: "v22", platform: "linux", arch: "x64", owenflowVersion: "0.1.0-rc.5", runnerArgs: [] },
   policyDigest: zeroDigest,
-  toolVersion: "0.1.0-rc.4",
+  toolVersion: "0.1.0-rc.5",
 });
 const createdReceipt = await createVerificationReceipt({
   identity: receiptIdentity,
   verdict: { status: "passed", exitCode: 0, durationMs: 1 },
-  provenance: { recordedAt: "2026-12-30T00:00:00.000Z", commit: null, tool: "owenflow-check", toolVersion: "0.1.0-rc.4" },
+  provenance: { recordedAt: "2026-12-30T00:00:00.000Z", commit: null, tool: "owenflow-check", toolVersion: "0.1.0-rc.5" },
   crypto: receiptCrypto,
 });
+const trustPolicy: RemoteReceiptTrustPolicy = { allowUnsigned: true };
 const receiptStore = new MemoryReceiptStore({ crypto: receiptCrypto });
+const r2Store = new R2ReceiptStore({
+  bucket: { async get() { return null; }, async put() { return {}; } },
+  crypto: receiptCrypto,
+  trust: trustPolicy,
+});
+const httpStore = new HttpReceiptStore({
+  baseUrl: "https://receipts.example.test/cache",
+  crypto: receiptCrypto,
+  trust: trustPolicy,
+  fetch: async () => new Response(null, { status: 404 }),
+});
+const compositeStore = new CompositeReceiptStore({
+  local: receiptStore,
+  remote: r2Store,
+  crypto: receiptCrypto,
+  trust: trustPolicy,
+});
+void [httpStore, compositeStore];
 await receiptStore.put(createdReceipt);
 const verifiedReceipt = await verifyVerificationReceipt(await receiptStore.get(createdReceipt.identityDigest), {
   crypto: receiptCrypto,

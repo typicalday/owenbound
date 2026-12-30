@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -18,7 +19,10 @@ import {
   ReceiptConflictError,
   ReceiptIntegrityError,
   ReceiptStorePathError,
+  ReceiptTransportError,
+  createCompositeReceiptStore,
   createFileReceiptStore,
+  createRemoteReceiptStore,
   createVerificationIdentity,
   createVerificationReceipt,
   ed25519KeyId,
@@ -27,6 +31,7 @@ import {
   loadEd25519PrivateKey,
   loadEd25519PublicKey,
   nodeReceiptCrypto,
+  readRemoteAuthHeaderFromEnv,
 } from '../tools/receipt-store.mjs';
 
 function sha256Digest(text) {
@@ -251,4 +256,207 @@ test('FileReceiptStore fails closed on 1-byte tamper, corrupt JSON, wrong key, a
   const linkedLookup = await linkedStore.lookup(signedReceipt.identityDigest);
   assert.equal(linkedLookup.status, 'miss');
   assert.equal(linkedLookup.reason, 'unsafe-path');
+});
+
+async function startReceiptHttpServer(t, { expectedAuth = null } = {}) {
+  const objects = new Map();
+  let mode = 'normal';
+  const requests = [];
+
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString('utf8');
+    requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization ?? null });
+
+    if (expectedAuth !== null && req.headers.authorization !== expectedAuth) {
+      res.writeHead(401, { 'content-type': 'text/plain' });
+      res.end('Unauthorized');
+      return;
+    }
+
+    if (mode === 'redirect') {
+      res.writeHead(302, { location: 'http://127.0.0.1/redirected' });
+      res.end();
+      return;
+    }
+    if (mode === '503') {
+      res.writeHead(503, { 'content-type': 'text/plain' });
+      res.end('Service Unavailable');
+      return;
+    }
+    if (mode === 'timeout') {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (!res.writableEnded) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      }
+      return;
+    }
+    if (mode === 'oversize') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('x'.repeat(8192));
+      res.end();
+      return;
+    }
+
+    const key = req.url ?? '';
+    if (req.method === 'HEAD') {
+      res.writeHead(objects.has(key) ? 200 : 404);
+      res.end();
+      return;
+    }
+    if (req.method === 'GET') {
+      if (!objects.has(key)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(objects.get(key));
+      return;
+    }
+    if (req.method === 'PUT') {
+      if (req.headers['if-none-match'] === '*' && objects.has(key)) {
+        res.writeHead(412);
+        res.end();
+        return;
+      }
+      objects.set(key, body);
+      res.writeHead(201);
+      res.end();
+      return;
+    }
+    res.writeHead(405);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}/receipts`;
+  let closed = false;
+  const close = () => {
+    if (closed) return Promise.resolve();
+    closed = true;
+    return new Promise((resolve) => server.close(resolve));
+  };
+  t.after(close);
+
+  return {
+    baseUrl,
+    objects,
+    requests,
+    setMode(nextMode) { mode = nextMode; },
+    close,
+  };
+}
+
+test('HttpReceiptStore and CompositeReceiptStore integrate with real loopback HTTP + FileReceiptStore and enforce failure controls', async (t) => {
+  const scratch = makeTempDir(t);
+  const authSecret = 'Bearer integration-secret-token-999';
+  const server = await startReceiptHttpServer(t, { expectedAuth: authSecret });
+  const keys = generateEd25519KeyPair();
+  const identity = sampleIdentity('http-composite');
+  const receipt = await createVerificationReceipt({
+    identity,
+    verdict: { status: 'passed', exitCode: 0, durationMs: 19 },
+    provenance: {
+      recordedAt: '2026-12-30T13:20:00.000Z',
+      commit: '4'.repeat(40),
+      tool: 'owenflow-check',
+      toolVersion: '0.1.0-rc.5',
+    },
+    crypto: nodeReceiptCrypto,
+    signing: { keyId: keys.keyId, privateKey: keys.privateKey },
+  });
+
+  // readRemoteAuthHeaderFromEnv validates env var name and presence without leaking secret values.
+  assert.throws(() => readRemoteAuthHeaderFromEnv('Bearer not-a-var-name', {}), /valid environment variable name/u);
+  assert.throws(() => readRemoteAuthHeaderFromEnv('MISSING_AUTH_VAR', {}), /unset or empty/u);
+  assert.equal(readRemoteAuthHeaderFromEnv('TEST_AUTH_VAR', { TEST_AUTH_VAR: authSecret }), authSecret);
+
+  const remote = createRemoteReceiptStore({
+    baseUrl: server.baseUrl,
+    trust: { publicKey: keys.publicKey },
+    authEnv: 'TEST_AUTH_VAR',
+    env: { TEST_AUTH_VAR: authSecret },
+    timeoutMs: 100,
+    maxBytes: 4096,
+  });
+
+  const localDir1 = join(scratch, 'local-write');
+  const local1 = createFileReceiptStore(localDir1);
+  const compositeWrite = createCompositeReceiptStore({
+    local: local1,
+    remote,
+    trust: { publicKey: keys.publicKey },
+  });
+
+  // Remote-first write-through populates both remote server and local disk.
+  const putRes = await compositeWrite.put(receipt);
+  assert.equal(putRes.status, 'written');
+  assert.equal(await local1.has(receipt.identityDigest), true);
+  assert.equal(await remote.has(receipt.identityDigest), true);
+
+  // Fresh local disk store reads through from remote, verifies signature, and backfills disk.
+  const localDir2 = join(scratch, 'local-readthrough');
+  const local2 = createFileReceiptStore(localDir2);
+  const compositeRead = createCompositeReceiptStore({
+    local: local2,
+    remote,
+    trust: { publicKey: keys.publicKey },
+  });
+  const remoteHit = await compositeRead.lookup(receipt.identityDigest);
+  assert.equal(remoteHit.status, 'hit');
+  assert.equal(remoteHit.signatureVerified, true);
+  assert.equal(await local2.has(receipt.identityDigest), true);
+
+  // Failure controls over real HTTP: redirect, 503, timeout, oversize, and remote tamper.
+  const hex = extractSha256Hex(receipt.identityDigest);
+  const objectKey = `/receipts/v1/${hex.slice(0, 2)}/${hex}.json`;
+  const savedPayload = server.objects.get(objectKey);
+  assert.ok(savedPayload);
+
+  server.setMode('redirect');
+  const redirectMiss = await remote.lookup(receipt.identityDigest);
+  assert.equal(redirectMiss.status, 'miss');
+  assert.equal(redirectMiss.reason, 'remote-redirect');
+
+  server.setMode('503');
+  const http503Miss = await remote.lookup(receipt.identityDigest);
+  assert.equal(http503Miss.status, 'miss');
+  assert.equal(http503Miss.reason, 'remote-http-error');
+  assert.equal(http503Miss.message.includes(authSecret), false);
+
+  server.setMode('timeout');
+  const timeoutMiss = await remote.lookup(receipt.identityDigest);
+  assert.equal(timeoutMiss.status, 'miss');
+  assert.equal(timeoutMiss.reason, 'remote-timeout');
+
+  server.setMode('oversize');
+  const oversizeMiss = await remote.lookup(receipt.identityDigest);
+  assert.equal(oversizeMiss.status, 'miss');
+  assert.equal(oversizeMiss.reason, 'remote-oversize');
+
+  // Tampered remote receipt MUST fail closed and NEVER backfill a fresh local store.
+  server.setMode('normal');
+  server.objects.set(objectKey, savedPayload.replace('"durationMs":19', '"durationMs":20'));
+  const localDir3 = join(scratch, 'local-no-poison');
+  const local3 = createFileReceiptStore(localDir3);
+  const compositeNoPoison = createCompositeReceiptStore({
+    local: local3,
+    remote,
+    trust: { publicKey: keys.publicKey },
+  });
+  const tamperMiss = await compositeNoPoison.lookup(receipt.identityDigest);
+  assert.equal(tamperMiss.status, 'miss');
+  assert.equal(tamperMiss.reason, 'receipt-digest-mismatch');
+  assert.equal(await local3.has(receipt.identityDigest), false);
+
+  // Restore valid payload, shut down server, and verify local2 still serves offline!
+  server.objects.set(objectKey, savedPayload);
+  await server.close();
+  const offlineLocalHit = await compositeRead.lookup(receipt.identityDigest);
+  assert.equal(offlineLocalHit.status, 'hit');
+  await assert.rejects(() => remote.get(receipt.identityDigest), ReceiptTransportError);
 });

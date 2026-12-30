@@ -11,6 +11,7 @@ import {
   planChecks,
   reportPlan,
   reportStepDependencies,
+  resolveCheckScope,
   runTests,
   runTestsWithReceipts,
 } from './check-selection.mjs';
@@ -18,11 +19,15 @@ import {
 try {
   const { values } = parseArgs({
     options: {
+      app: { type: 'string', multiple: true },
       base: { type: 'string' },
       full: { type: 'boolean' },
       plan: { type: 'boolean' },
       json: { type: 'boolean' },
       'receipt-store': { type: 'string' },
+      'remote-receipt-store': { type: 'string' },
+      'remote-receipt-auth-env': { type: 'string' },
+      'allow-unsigned-remote': { type: 'boolean' },
       'use-receipts': { type: 'boolean' },
       'write-receipts': { type: 'boolean' },
       'verify-key': { type: 'string' },
@@ -32,33 +37,44 @@ try {
   });
   if (values.help) {
     console.log(
-      'Usage: owenflow-check [--base <git-revision>] [--full] [--plan [--json]] ' +
-      '[--receipt-store <dir>] [--use-receipts] [--write-receipts] [--verify-key <pub.pem>] [--sign-key <priv.pem>]',
+      'Usage: owenflow-check [--app <root-rel>] [--base <git-revision>] [--full] [--plan [--json]] ' +
+      '[--receipt-store <dir>] [--remote-receipt-store <url>] [--remote-receipt-auth-env <env>] [--allow-unsigned-remote] ' +
+      '[--use-receipts] [--write-receipts] [--verify-key <pub.pem>] [--sign-key <priv.pem>]',
     );
   } else if (values.json && !values.plan) {
     throw new Error('--json requires --plan');
   } else {
-    const receiptOptions = normalizeReceiptOptions(values);
+    if (values.app && values.app.length > 1) {
+      throw new Error('Provide --app at most once.');
+    }
+    const app = values.app?.[0];
+    const options = { ...values, app };
+    const receiptOptions = normalizeReceiptOptions(options);
+    const root = process.cwd();
+    const scope = resolveCheckScope(root, app);
+
     if (values.json) {
-      const root = process.cwd();
-      const document = await buildVerificationPlan(root, values);
+      const document = await buildVerificationPlan(root, options);
       console.log(JSON.stringify(document, null, 2));
       if (document.lint.status !== 'passed') process.exitCode = 1;
     } else {
-      const root = process.cwd();
-      const plan = planChecks(root, values);
-      await reportStepDependencies(root, plan);
-      execFileSync(process.execPath, [fileURLToPath(new URL('./policy.mjs', import.meta.url)), 'lint', root], { stdio: 'inherit' });
-      const files = plan.mode === 'full' ? fullSuites(root) : plan.selected.map(({ file }) => file);
+      const plan = planChecks(root, options);
+      await reportStepDependencies(root, plan, { app });
+      execFileSync(
+        process.execPath,
+        [fileURLToPath(new URL('./policy.mjs', import.meta.url)), 'lint', ...(app !== undefined ? ['--app', app] : []), root],
+        { stdio: 'inherit' },
+      );
+      const files = plan.mode === 'full' ? fullSuites(scope.appRoot) : plan.selected.map(({ file }) => file);
       const receiptEvaluation = receiptOptions.enabled
-        ? await evaluateVerificationReceipts(root, files, { ...values, lintStatus: 'passed' })
+        ? await evaluateVerificationReceipts(root, files, { ...options, lintStatus: 'passed' })
         : null;
       reportPlan(plan, files, receiptEvaluation);
       if (!values.plan) {
         if (receiptEvaluation) {
-          await runTestsWithReceipts(root, receiptEvaluation, values);
+          await runTestsWithReceipts(root, receiptEvaluation, options);
         } else {
-          runTests(root, files);
+          runTests(scope.appRoot, files);
         }
       }
     }

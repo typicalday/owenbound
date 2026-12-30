@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -381,4 +382,354 @@ test('negative controls: dirty edits, untracked files, lint failure, 1-byte stor
   const symlinkClosure = (await computeSubjectClosures(fx.root, ['steps/decide-request/run.test.ts'])).closures.get('steps/decide-request/run.test.ts');
   assert.equal(symlinkClosure.eligible, false);
   assert.equal(symlinkClosure.reason, 'closure-error');
+});
+
+async function startCliRemoteReceiptServer(t, { expectedAuth = null } = {}) {
+  const objects = new Map();
+  let mode = 'normal';
+
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString('utf8');
+
+    if (expectedAuth !== null && req.headers.authorization !== expectedAuth) {
+      res.writeHead(401, { 'content-type': 'text/plain' });
+      res.end('Unauthorized');
+      return;
+    }
+    if (mode === '503') {
+      res.writeHead(503, { 'content-type': 'text/plain' });
+      res.end('Service Unavailable');
+      return;
+    }
+    if (mode === 'redirect') {
+      res.writeHead(302, { location: 'http://127.0.0.1/redirect' });
+      res.end();
+      return;
+    }
+
+    const key = req.url ?? '';
+    if (req.method === 'HEAD') {
+      res.writeHead(objects.has(key) ? 200 : 404);
+      res.end();
+      return;
+    }
+    if (req.method === 'GET') {
+      if (!objects.has(key)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(objects.get(key));
+      return;
+    }
+    if (req.method === 'PUT') {
+      if (req.headers['if-none-match'] === '*' && objects.has(key)) {
+        res.writeHead(412);
+        res.end();
+        return;
+      }
+      objects.set(key, body);
+      res.writeHead(201);
+      res.end();
+      return;
+    }
+    res.writeHead(405);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}/cache`;
+  let closed = false;
+  const close = () => {
+    if (closed) return Promise.resolve();
+    closed = true;
+    return new Promise((resolve) => server.close(resolve));
+  };
+  t.after(close);
+
+  return {
+    baseUrl,
+    objects,
+    setMode(next) { mode = next; },
+    close,
+  };
+}
+
+function monorepoStarterFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'owenflow-monorepo-receipts-'));
+  const storeDir = mkdtempSync(join(tmpdir(), 'owenflow-monorepo-store-'));
+  const keyDir = mkdtempSync(join(tmpdir(), 'owenflow-monorepo-keys-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(storeDir, { recursive: true, force: true });
+    rmSync(keyDir, { recursive: true, force: true });
+  });
+
+  const appRel = 'apps/starter';
+  const appDir = join(root, appRel);
+  cpSync(starterExample, appDir, {
+    recursive: true,
+    filter: (path) => !path.endsWith('/node_modules') && !path.endsWith('/dist') && !path.endsWith('/.git'),
+  });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({
+    name: 'monorepo-root',
+    private: true,
+    type: 'module',
+  }, null, 2));
+  writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { target: 'ES2023', module: 'NodeNext', strict: true },
+  }, null, 2));
+  writeFileSync(join(appDir, 'package.json'), JSON.stringify({
+    name: 'nested-starter-app',
+    private: true,
+    type: 'module',
+    dependencies: { '@typicalday/owenflow': '0.1.0-rc.5' },
+  }, null, 2));
+  mkdirSync(join(root, 'apps/other'), { recursive: true });
+  writeFileSync(join(root, 'apps/other/note.txt'), 'sibling app\n');
+  stageInstalledOwenflow(root);
+
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Monorepo Owner',
+    '-c', 'user.email=owner@example.test',
+    '-c', 'commit.gpgSign=false',
+    ...args,
+  ], { cwd: root, encoding: 'utf8' }).trim();
+
+  git('init', '--quiet', '--initial-branch=main');
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'Initial nested starter baseline');
+  const base = git('rev-parse', 'HEAD');
+
+  const runCli = (args, { env = process.env, cwd = root } = {}) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [checkCli, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+  const runPlanJson = async (args, opts = {}) => {
+    const result = await runCli(['--plan', '--json', ...args], opts);
+    assert.equal(result.stderr, '', `unexpected stderr: ${result.stderr}`);
+    return { status: result.status, document: JSON.parse(result.stdout) };
+  };
+  const write = (relPath, contents) => {
+    const full = join(root, relPath);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, contents);
+  };
+  const read = (relPath) => readFileSync(join(root, relPath), 'utf8');
+  const commit = (message) => {
+    git('add', '.');
+    git('commit', '--quiet', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+
+  return { root, appRel, storeDir, keyDir, base, git, runCli, runPlanJson, write, read, commit };
+}
+
+test('nested --app monorepo supports signed remote and composite receipt reuse, sanitized plan.receipts, and secret hygiene', async (t) => {
+  const fx = monorepoStarterFixture(t);
+  const authSecret = 'Bearer monorepo-super-secret-value-42';
+  const envWithAuth = { ...process.env, OWENFLOW_TEST_RECEIPT_AUTH: authSecret };
+  const server = await startCliRemoteReceiptServer(t, { expectedAuth: authSecret });
+
+  const keyPair = generateEd25519KeyPair();
+  const signKeyPath = join(fx.keyDir, 'sign.pem');
+  const verifyKeyPath = join(fx.keyDir, 'verify.pem');
+  writeFileSync(signKeyPath, keyPair.privateKeyPem, { mode: 0o600 });
+  writeFileSync(verifyKeyPath, keyPair.publicKeyPem, { mode: 0o644 });
+
+  // 1. Remote-only signed write in nested --app mode.
+  const remoteWrite = await fx.runCli([
+    '--app', fx.appRel,
+    '--full', '--base', fx.base,
+    '--remote-receipt-store', server.baseUrl,
+    '--remote-receipt-auth-env', 'OWENFLOW_TEST_RECEIPT_AUTH',
+    '--write-receipts',
+    '--sign-key', signKeyPath,
+  ], { env: envWithAuth });
+  assert.equal(remoteWrite.status, 0, remoteWrite.stderr);
+  assert.equal(remoteWrite.stdout.includes(authSecret), false);
+  assert.equal(remoteWrite.stderr.includes(authSecret), false);
+  assert.equal(server.objects.size, 4);
+
+  // 2. Sibling commit in apps/other triggers full mode for --app, yet all 4 nested app receipts STILL hit remote!
+  fx.write('apps/other/note.txt', 'sibling app changed\n');
+  fx.commit('Update sibling app');
+  const remotePlan = await fx.runPlanJson([
+    '--app', fx.appRel,
+    '--base', fx.base,
+    '--remote-receipt-store', server.baseUrl,
+    '--remote-receipt-auth-env', 'OWENFLOW_TEST_RECEIPT_AUTH',
+    '--use-receipts',
+    '--verify-key', verifyKeyPath,
+  ], { env: envWithAuth });
+  assert.equal(remotePlan.status, 0);
+  assert.equal(remotePlan.document.mode, 'full');
+  assert.equal(remotePlan.document.receipts.storeKind, 'remote');
+  assert.equal(remotePlan.document.receipts.store, null);
+  assert.equal(remotePlan.document.receipts.remote, server.baseUrl);
+  assert.equal(remotePlan.document.receipts.allowUnsignedRemote, false);
+  assert.equal(remotePlan.document.receipts.requireSignature, true);
+  assert.equal(remotePlan.document.receipts.verifyKeyId, keyPair.keyId);
+  assert.deepEqual(remotePlan.document.receipts.summary, { checked: 4, reused: 4, toRun: 0, ineligible: 0 });
+  assert.equal(JSON.stringify(remotePlan.document).includes(authSecret), false);
+
+  // 3. Composite mode (--receipt-store + --remote-receipt-store): trust-checked read-through backfills local cache!
+  const compositePlan = await fx.runPlanJson([
+    '--app', fx.appRel,
+    '--full', '--base', fx.base,
+    '--receipt-store', fx.storeDir,
+    '--remote-receipt-store', server.baseUrl,
+    '--remote-receipt-auth-env', 'OWENFLOW_TEST_RECEIPT_AUTH',
+    '--use-receipts',
+    '--verify-key', verifyKeyPath,
+  ], { env: envWithAuth });
+  assert.equal(compositePlan.status, 0);
+  assert.equal(compositePlan.document.receipts.storeKind, 'composite');
+  assert.equal(compositePlan.document.receipts.store, fx.storeDir);
+  assert.equal(compositePlan.document.receipts.remote, server.baseUrl);
+  assert.equal(compositePlan.document.receipts.allowUnsignedRemote, false);
+  assert.deepEqual(compositePlan.document.receipts.summary, { checked: 4, reused: 4, toRun: 0, ineligible: 0 });
+
+  // Shut down remote server: composite mode STILL hits all 4 receipts from backfilled local store!
+  await server.close();
+  const offlineCompositeRun = await fx.runCli([
+    '--app', fx.appRel,
+    '--full', '--base', fx.base,
+    '--receipt-store', fx.storeDir,
+    '--remote-receipt-store', server.baseUrl,
+    '--remote-receipt-auth-env', 'OWENFLOW_TEST_RECEIPT_AUTH',
+    '--use-receipts',
+    '--verify-key', verifyKeyPath,
+  ], { env: envWithAuth });
+  assert.equal(offlineCompositeRun.status, 0, offlineCompositeRun.stderr);
+  assert.equal([...offlineCompositeRun.stdout.matchAll(/^Reuse /gmu)].length, 4);
+  assert.equal([...offlineCompositeRun.stdout.matchAll(/^Run /gmu)].length, 0);
+
+  // 4. Editing root tsconfig.json invalidates ALL 4 nested --app receipts!
+  fx.write('tsconfig.json', `${fx.read('tsconfig.json')}\n`);
+  fx.commit('Touch root tsconfig');
+  const invalidated = await fx.runPlanJson([
+    '--app', fx.appRel,
+    '--full', '--base', fx.base,
+    '--receipt-store', fx.storeDir,
+    '--use-receipts',
+    '--verify-key', verifyKeyPath,
+  ]);
+  assert.equal(invalidated.status, 0);
+  assert.equal(invalidated.document.receipts.storeKind, 'local');
+  assert.equal(invalidated.document.receipts.remote, null);
+  assert.equal(invalidated.document.receipts.allowUnsignedRemote, false);
+  assert.deepEqual(invalidated.document.receipts.summary, { checked: 4, reused: 0, toRun: 4, ineligible: 0 });
+});
+
+test('remote receipt CLI negative controls: mandatory trust policy, auth hygiene, unsigned opt-in, remote 5xx/redirect/tamper', async (t) => {
+  const fx = monorepoStarterFixture(t);
+  const server = await startCliRemoteReceiptServer(t);
+  const keyPair = generateEd25519KeyPair();
+  const verifyKeyPath = join(fx.keyDir, 'verify.pem');
+  const signKeyPath = join(fx.keyDir, 'sign.pem');
+  writeFileSync(verifyKeyPath, keyPair.publicKeyPem, { mode: 0o644 });
+  writeFileSync(signKeyPath, keyPair.privateKeyPem, { mode: 0o600 });
+
+  // Invalid remote CLI flag combinations fail closed.
+  for (const [args, pattern] of [
+    [['--app', fx.appRel, '--remote-receipt-store', server.baseUrl, '--use-receipts'], /requires --verify-key .* or explicit --allow-unsigned-remote/u],
+    [['--app', fx.appRel, '--remote-receipt-store', server.baseUrl, '--write-receipts'], /requires --sign-key .* or explicit --allow-unsigned-remote/u],
+    [['--app', fx.appRel, '--remote-receipt-store', server.baseUrl, '--use-receipts', '--verify-key', verifyKeyPath, '--allow-unsigned-remote'], /cannot be combined with --verify-key/u],
+    [['--app', fx.appRel, '--allow-unsigned-remote'], /--allow-unsigned-remote requires --remote-receipt-store/u],
+    [['--app', fx.appRel, '--remote-receipt-auth-env', 'MY_AUTH'], /--remote-receipt-auth-env requires --remote-receipt-store/u],
+    [['--app', fx.appRel, '--remote-receipt-store', server.baseUrl, '--allow-unsigned-remote', '--remote-receipt-auth-env', 'Bearer leaked-secret'], /must be a valid environment variable name/u],
+    [['--app', fx.appRel, '--remote-receipt-store', 'http://example.com/cache', '--allow-unsigned-remote'], /refuses non-HTTPS remote URL/u],
+    [['--app', fx.appRel, '--remote-receipt-store', 'https://user:pass@example.com/cache', '--allow-unsigned-remote'], /embedded credentials/u],
+  ]) {
+    const res = await fx.runCli(args);
+    assert.equal(res.status, 1, `expected failure for ${JSON.stringify(args)}`);
+    assert.match(res.stderr, pattern);
+    assert.equal(res.stderr.includes('leaked-secret'), false);
+  }
+
+  // Missing auth env var fails closed.
+  const missingEnv = await fx.runCli([
+    '--app', fx.appRel, '--plan', '--json', '--full', '--base', fx.base,
+    '--remote-receipt-store', server.baseUrl,
+    '--remote-receipt-auth-env', 'UNSET_RECEIPT_AUTH_ENV',
+    '--use-receipts', '--allow-unsigned-remote',
+  ]);
+  assert.equal(missingEnv.status, 1);
+  assert.match(missingEnv.stderr, /UNSET_RECEIPT_AUTH_ENV.*unset or empty/u);
+
+  // Explicit --allow-unsigned-remote enables unsigned remote write + reuse and reports allowUnsignedRemote: true.
+  const unsignedWrite = await fx.runCli([
+    '--app', fx.appRel, '--full', '--base', fx.base,
+    '--remote-receipt-store', server.baseUrl,
+    '--write-receipts', '--allow-unsigned-remote',
+  ]);
+  assert.equal(unsignedWrite.status, 0, unsignedWrite.stderr);
+  assert.equal(server.objects.size, 4);
+
+  const unsignedReuse = await fx.runPlanJson([
+    '--app', fx.appRel, '--full', '--base', fx.base,
+    '--remote-receipt-store', server.baseUrl,
+    '--use-receipts', '--allow-unsigned-remote',
+  ]);
+  assert.equal(unsignedReuse.status, 0);
+  assert.equal(unsignedReuse.document.receipts.allowUnsignedRemote, true);
+  assert.equal(unsignedReuse.document.receipts.requireSignature, false);
+  assert.deepEqual(unsignedReuse.document.receipts.summary, { checked: 4, reused: 4, toRun: 0, ineligible: 0 });
+
+  // Remote 503 and redirect degrade to fail-closed misses in --plan --json.
+  server.setMode('503');
+  const plan503 = await fx.runPlanJson([
+    '--app', fx.appRel, '--full', '--base', fx.base,
+    '--remote-receipt-store', server.baseUrl,
+    '--use-receipts', '--allow-unsigned-remote',
+  ]);
+  assert.equal(plan503.status, 0);
+  assert.equal(plan503.document.receipts.summary.reused, 0);
+  for (const miss of plan503.document.receipts.misses) {
+    assert.equal(miss.reason, 'remote-http-error');
+  }
+
+  server.setMode('redirect');
+  const planRedirect = await fx.runPlanJson([
+    '--app', fx.appRel, '--full', '--base', fx.base,
+    '--remote-receipt-store', server.baseUrl,
+    '--use-receipts', '--allow-unsigned-remote',
+  ]);
+  assert.equal(planRedirect.status, 0);
+  assert.equal(planRedirect.document.receipts.summary.reused, 0);
+  for (const miss of planRedirect.document.receipts.misses) {
+    assert.equal(miss.reason, 'remote-redirect');
+  }
+
+  // Tampered remote receipt fails closed and MUST NOT backfill local store in composite mode.
+  server.setMode('normal');
+  for (const [key, value] of server.objects.entries()) {
+    server.objects.set(key, value.replace('"tool":"owenflow-check"', '"tool":"owenflow-checl"'));
+  }
+  const freshLocal = mkdtempSync(join(tmpdir(), 'owenflow-no-poison-cli-'));
+  t.after(() => rmSync(freshLocal, { recursive: true, force: true }));
+  const tamperPlan = await fx.runPlanJson([
+    '--app', fx.appRel, '--full', '--base', fx.base,
+    '--receipt-store', freshLocal,
+    '--remote-receipt-store', server.baseUrl,
+    '--use-receipts', '--allow-unsigned-remote',
+  ]);
+  assert.equal(tamperPlan.status, 0);
+  assert.equal(tamperPlan.document.receipts.summary.reused, 0);
+  for (const miss of tamperPlan.document.receipts.misses) {
+    assert.equal(miss.reason, 'receipt-digest-mismatch');
+  }
+  assert.equal(existsSync(join(freshLocal, 'v1')), false, 'Tampered remote receipt must not backfill local store');
 });
