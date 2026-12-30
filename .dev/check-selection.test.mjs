@@ -159,7 +159,7 @@ test('the repository selects order host integration for order workflow and HTTP 
   }));
   const inspectorSuite = 'packages/inspect/test/inspector.test.mjs';
   fixture.write(inspectorSuite);
-  for (const file of ['.dev/run-checks.mjs', 'tools/check-selection.mjs']) {
+  for (const file of ['.dev/run-checks.mjs', 'tools/check-selection.mjs', 'tools/step-scope.mjs']) {
     fixture.write(file, readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
   }
   // Observe the repository runner's package invocation without building or installing the synthetic project.
@@ -625,4 +625,87 @@ test('negative control: hidden tracked paths and untracked/gitignored files fail
   appFixture.write('ignored-secret.txt', 'beta\n');
   const untrackedTwo = appFixture.runPlanJson('--base', base);
   assert.notEqual(untrackedTwo.document.candidate.statusDigest, untrackedOne.document.candidate.statusDigest);
+});
+
+test('--app <root-rel> scopes owenflow-check to a nested monorepo app and fails closed on out-of-app changes and unsafe --app paths', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'owenflow-check-app-scope-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const appRel = 'apps/normalize';
+  cpSync(normalizeExample, join(root, appRel), {
+    recursive: true,
+    filter: (path) => !path.endsWith('/node_modules') && !path.endsWith('/dist') && !path.endsWith('/.git'),
+  });
+  mkdirSync(join(root, 'apps/other'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'monorepo-root', private: true, type: 'module' }, null, 2));
+  writeFileSync(join(root, 'apps/other/index.ts'), 'export const other = 1;\n');
+
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Monorepo Owner', '-c', 'user.email=owner@example.test', '-c', 'commit.gpgSign=false', ...args,
+  ], { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '--quiet', '--initial-branch=main');
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'Initial monorepo baseline');
+  const base = git('rev-parse', 'HEAD');
+
+  const runCli = (args, cwd = root) => spawnSync(process.execPath, [checkCli, ...args], { cwd, encoding: 'utf8' });
+  const runPlanJson = (...args) => {
+    const res = runCli(['--plan', '--json', ...args]);
+    assert.equal(res.stderr, '', `unexpected stderr: ${res.stderr}`);
+    return { status: res.status, document: JSON.parse(res.stdout) };
+  };
+
+  // Clean nested --app plan is selective with 0 selected and passed lint.
+  const clean = runPlanJson('--app', appRel, '--base', base);
+  assert.equal(clean.status, 0);
+  assert.equal(clean.document.mode, 'selective');
+  assert.equal(clean.document.lint.status, 'passed');
+  assert.deepEqual(clean.document.selected, []);
+  assert.ok(clean.document.deferred.length > 0);
+
+  // Step edit inside apps/normalize selects only the affected suites.
+  const handlerPath = join(root, appRel, 'steps/normalize-message/run.ts');
+  const originalHandler = readFileSync(handlerPath, 'utf8');
+  writeFileSync(handlerPath, `// nested app step edit\n${originalHandler}`);
+  const selective = runPlanJson('--app', appRel, '--base', base);
+  assert.equal(selective.status, 0);
+  assert.equal(selective.document.mode, 'selective');
+  assert.equal(selective.document.lint.status, 'passed');
+  assert.ok(selective.document.selected.some(({ file }) => file === 'steps/normalize-message/run.test.ts'));
+
+  // Human CLI mode with --app runs policy lint --app and reports plan cleanly.
+  const human = runCli(['--app', appRel, '--plan', '--base', base]);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /Owenflow application isolation passed\./u);
+  assert.match(human.stdout, /^Verification mode: selective$/mu);
+
+  // Out-of-app change (sibling app or root lockfile/workspace) fails closed to full verification.
+  git('restore', '.');
+  writeFileSync(join(root, 'apps/other/index.ts'), 'export const other = 2;\n');
+  const siblingChange = runPlanJson('--app', appRel, '--base', base);
+  assert.equal(siblingChange.status, 0);
+  assert.equal(siblingChange.document.mode, 'full');
+  assert.equal(siblingChange.document.fallbackReasons[0]?.code, 'unclassified-path-changed');
+  git('restore', '.');
+
+  writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
+  const workspaceChange = runPlanJson('--app', appRel, '--base', base);
+  assert.equal(workspaceChange.status, 0);
+  assert.equal(workspaceChange.document.mode, 'full');
+  assert.equal(workspaceChange.document.fallbackReasons[0]?.code, 'pnpm-workspace-changed');
+  rmSync(join(root, 'pnpm-workspace.yaml'));
+
+  // Negative controls: traversal, missing dir, symlinked --app dir, duplicate --app, and non-root cwd fail closed.
+  symlinkSync('normalize', join(root, 'apps/linked-app'));
+  for (const [args, cwd, pattern] of [
+    [['--app', '../escape', '--plan', '--base', base], root, /Invalid --app path/u],
+    [['--app', 'apps/../apps/normalize', '--plan', '--base', base], root, /Invalid --app path/u],
+    [['--app', 'apps/missing', '--plan', '--base', base], root, /Expected a real directory for --app path/u],
+    [['--app', 'apps/linked-app', '--plan', '--base', base], root, /Expected a real directory for --app path/u],
+    [['--app', appRel, '--app', 'apps/other', '--plan', '--base', base], root, /Provide --app at most once/u],
+    [['--app', appRel, '--plan', '--base', base], join(root, 'apps'), /Provide the repository checkout root when using --app/u],
+  ]) {
+    const failed = runCli(args, cwd);
+    assert.equal(failed.status, 1, `expected failure for ${JSON.stringify(args)}`);
+    assert.match(failed.stderr, pattern);
+  }
 });
