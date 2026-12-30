@@ -16,6 +16,20 @@ The checksum covers the npm `.tgz` rather than the GitHub wrapper ZIP. Use the a
 
 During local verification, `npm run check:package` uses disposable files as usual. To retain its tested package, run `npm run check:package -- --retain /path/to/new-directory` from the checkout. The destination must not already exist. The check creates it only after the consumer gates pass. Artifact retention does not sign or publish a package to a registry.
 
+## Verify build provenance
+
+Full **Checks** runs on `main` (`push` or `workflow_dispatch`) run the `attest-package` job after `checks` and `workerd-smoke` pass. That job downloads the verified `owenflow-tested-package` artifact, checks `SHA256SUMS` with `sha256sum --check --strict`, and publishes a GitHub Artifact Attestation (SLSA build provenance) for the `.tgz` tarball.
+
+After extracting the artifact locally, verify its build provenance with the GitHub CLI:
+
+```sh
+gh attestation verify ./typicalday-owenflow-0.1.0-rc.4.tgz \
+  --repo typicalday/owenflow \
+  --signer-workflow typicalday/owenflow/.github/workflows/checks.yml
+```
+
+Confirm that the attested source ref is `refs/heads/main`, the commit SHA matches the approved `main` commit, and the tarball matches `SHA256SUMS`.
+
 ## Promote an RC through GitHub Actions
 
 Confirm the release contribution has genuine signature coverage under the [Owenflow CLA](../CONTRIBUTING.md) before merge. A skipped CLA check does not demonstrate coverage. Enable publication only after the release decision approves the exact version and tarball SHA-256.
@@ -48,6 +62,13 @@ test "$published" = "$expected" && test "$next" = '0.1.0-rc.3'
 ```
 
 ## Release candidate notes
+
+### 0.1.0-rc.4
+
+- Added the `attest-package` job in **Checks** to publish SLSA build provenance attestations for full `main` release artifacts after `checks` and `workerd-smoke` pass, and documented verification with `gh attestation verify`.
+- Qualified the single packed core tarball across npm and pnpm on Node.js and Cloudflare `workerd`, reusing the retained tarball in `workerd-smoke` without rebuilding.
+- Added `owenflow-check --plan --json` verification-plan v1 output, `--app` workspace scoping, and per-step npm and pnpm lockfile dependency reporting.
+- Added the two-decision starter under `examples/starter`, the five-step `examples/create-order` workflow, quickstart and architecture documentation, the support matrix ADR, isolated step boundary enforcement, RFC-8785 JCS canonicalization, deterministic clock and ID injection, v1 recording metadata and storage adapters, and the workspace `@typicalday/owenflow-inspect` local inspector package.
 
 ### 0.1.0-rc.3
 
