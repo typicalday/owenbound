@@ -233,3 +233,155 @@ test('does not attribute a built-in import to a registry package with the same n
   assert.deepEqual(result.affectedSteps, []);
   assert.ok(result.limitations.some((line) => line.includes('Node built-in buffer has no npm lockfile identity')));
 });
+
+test('supports trusted --app <root-rel> mapping for embedded apps while isolating sibling apps', (t) => {
+  const app = 'apps/orders';
+  const sibling = 'apps/billing';
+  const { root, write, commit } = fixture(t, app);
+  write(`${sibling}/.owenflow-policy.json`, inventory);
+  write(`${sibling}/${step}`, "import { format } from './helper.js';\nexport const run = () => format('billing');\n");
+  write(`${sibling}/${helper}`, "import { format } from 'formatter';\n");
+  write(`${sibling}/${unrelated}`, "import type { Formatter } from 'formatter';\n");
+  const baseline = commit();
+  write('package-lock.json', lock('1.1.0'));
+
+  const result = buildStepDependencyReport(root, { baseline, changed: ['package-lock.json'], app });
+  assert.equal(result.available, true);
+  assert.deepEqual(result.affectedSteps.map(({ path }) => path), [`${app}/${step}`]);
+  assert.equal(
+    result.affectedSteps[0].after[0].at(-1),
+    'decimal@1.1.0 (node_modules/formatter/node_modules/decimal)',
+  );
+  assert.ok(!result.affectedSteps.some(({ path }) => path.startsWith(`${sibling}/`)));
+});
+
+test('rejects --app negative controls: parent traversal, symlinks, non-root checkout, missing base, hidden tracked paths, and escaping changed paths', (t) => {
+  const app = 'apps/orders';
+  const { root, write, commit } = fixture(t, app);
+  const baseline = commit();
+  write('package-lock.json', lock('1.1.0'));
+
+  for (const invalidApp of [
+    '../outside', 'apps/../orders', '/abs/orders', '.', './apps/orders',
+    'apps/orders/', '.hidden/orders', 'apps/node_modules', 'apps/dist', '',
+  ]) {
+    const result = buildStepDependencyReport(root, { baseline, changed: ['package-lock.json'], app: invalidApp });
+    assert.equal(result.available, false, `expected rejection for --app ${JSON.stringify(invalidApp)}`);
+    assert.deepEqual(result.affectedSteps, []);
+    assert.ok(result.limitations.some((line) => /Invalid --app path/u.test(line)), result.limitations.join('\n'));
+  }
+
+  const conflict = buildStepDependencyReport(root, {
+    baseline, changed: ['package-lock.json'], examples: true, app,
+  });
+  assert.equal(conflict.available, false);
+  assert.ok(conflict.limitations.some((line) => /Cannot combine --app with examples mode/u.test(line)));
+
+  const nonRoot = buildStepDependencyReport(join(root, app), {
+    baseline, changed: ['../package-lock.json'], app,
+  });
+  assert.equal(nonRoot.available, false);
+  assert.ok(nonRoot.limitations.some((line) => /repository checkout root/u.test(line)));
+
+  const missingBase = buildStepDependencyReport(root, {
+    baseline: '0'.repeat(40), changed: ['package-lock.json'], app,
+  });
+  assert.equal(missingBase.available, false);
+  assert.ok(missingBase.limitations.some((line) => /missing from the checkout/u.test(line)));
+
+  const escapingChanged = buildStepDependencyReport(root, {
+    baseline, changed: ['../outside/package-lock.json'], app,
+  });
+  assert.equal(escapingChanged.available, false);
+  assert.ok(escapingChanged.limitations.some((line) => /escapes checkout root/u.test(line)));
+
+  const symlinkApp = 'apps/linked-orders';
+  symlinkSync('orders', join(root, symlinkApp));
+  const symlinkResult = buildStepDependencyReport(root, {
+    baseline, changed: ['package-lock.json'], app: symlinkApp,
+  });
+  assert.equal(symlinkResult.available, false);
+  assert.ok(symlinkResult.limitations.some((line) => /Expected a real directory for --app path/u.test(line)));
+  rmSync(join(root, symlinkApp));
+
+  execFileSync('git', ['update-index', '--assume-unchanged', 'package.json'], { cwd: root });
+  const hiddenResult = buildStepDependencyReport(root, { baseline, changed: ['package-lock.json'], app });
+  assert.equal(hiddenResult.available, false);
+  assert.ok(hiddenResult.limitations.some((line) => /hidden tracked paths/u.test(line)));
+});
+
+test('fails closed on pnpm lockfiles and workspaces without YAML parsing in standalone and --app modes', async (t) => {
+  await t.test('standalone pnpm-lock.yaml with unparsed YAML content', (t) => {
+    const { root, write, commit } = fixture(t);
+    rmSync(join(root, 'package-lock.json'));
+    write('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n:not:valid:yaml: [\n');
+    const baseline = commit();
+    write('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n:still:unparsed: [\n');
+
+    const result = buildStepDependencyReport(root, { baseline, changed: ['pnpm-lock.yaml'] });
+    assert.equal(result.available, true);
+    assert.deepEqual(result.affectedSteps, []);
+    assert.ok(result.limitations.some((line) => /pnpm-lock\.yaml: pnpm lockfile dependency attribution is unsupported/u.test(line)));
+    assert.ok(result.limitations.some((line) => /Unsupported pnpm workspace or lockfile resolution in pnpm-lock\.yaml/u.test(line)));
+  });
+
+  await t.test('embedded --app inside root pnpm workspace without local npm lockfile', (t) => {
+    const app = 'apps/orders';
+    const { root, source, write, commit } = fixture(t, app);
+    rmSync(join(root, 'package-lock.json'));
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
+    write('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n');
+    source('package.json', { name: 'orders', dependencies: deps });
+    const baseline = commit();
+    write('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n# updated\n');
+
+    const result = buildStepDependencyReport(root, { baseline, changed: ['pnpm-lock.yaml'], app });
+    assert.equal(result.available, true);
+    assert.deepEqual(result.affectedSteps, []);
+    assert.ok(result.limitations.some((line) => /pnpm-lock\.yaml: pnpm lockfile dependency attribution is unsupported/u.test(line)));
+    assert.ok(result.limitations.some((line) => /pnpm-workspace\.yaml: pnpm workspace or lockfile dependency attribution is unsupported/u.test(line)));
+    assert.ok(result.limitations.some((line) => /Unsupported pnpm workspace or lockfile resolution in pnpm-/u.test(line)));
+    assert.ok(!result.limitations.some((line) => /Missing installation manifest or lockfile/u.test(line)));
+  });
+
+  await t.test('enclosing pnpm-workspace.yaml refuses to trust a nested package-lock.json', (t) => {
+    const app = 'apps/orders';
+    const { root, source, write, commit } = fixture(t, app);
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
+    source('package.json', { ...pkg, name: 'orders' });
+    source('package-lock.json', lock('1.0.0'));
+    const baseline = commit();
+    source('package-lock.json', lock('1.1.0'));
+
+    const result = buildStepDependencyReport(root, {
+      baseline, changed: [`${app}/package-lock.json`], app,
+    });
+    assert.equal(result.available, true);
+    assert.deepEqual(result.affectedSteps, []);
+    assert.ok(result.limitations.some((line) => /Unsupported pnpm workspace or lockfile resolution in pnpm-workspace\.yaml/u.test(line)));
+  });
+
+  await t.test('pnpm-workspace.yaml, .pnpmfile.cjs, package.json pnpm config, and symlinked pnpm-lock.yaml fail closed', (t) => {
+    const app = 'apps/orders';
+    const { root, source, write, commit } = fixture(t, app);
+    source(step, 'export const run = () => "pure";\n');
+    source(helper, 'export const format = (value: string) => value;\n');
+    write('package.json', { ...pkg, packageManager: 'pnpm@9.12.0', pnpm: { overrides: { decimal: '1.1.0' } } });
+    write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n');
+    write('.pnpmfile.cjs', 'module.exports = { hooks: {} };\n');
+    write('pnpm-lock.yaml', 'lockfileVersion: "9.0"\n');
+    const baseline = commit();
+    rmSync(join(root, 'pnpm-lock.yaml'));
+    symlinkSync('pnpm-workspace.yaml', join(root, 'pnpm-lock.yaml'));
+
+    const result = buildStepDependencyReport(root, {
+      baseline, changed: ['pnpm-workspace.yaml', '.pnpmfile.cjs', 'pnpm-lock.yaml'], app,
+    });
+    assert.equal(result.available, true);
+    assert.deepEqual(result.affectedSteps, []);
+    assert.ok(result.limitations.some((line) => /pnpm-workspace\.yaml: pnpm workspace configuration dependency attribution is unsupported/u.test(line)));
+    assert.ok(result.limitations.some((line) => /\.pnpmfile\.cjs: pnpm workspace configuration dependency attribution is unsupported/u.test(line)));
+    assert.ok(result.limitations.some((line) => /package\.json: pnpm package manager configuration is unsupported/u.test(line)));
+    assert.ok(result.limitations.some((line) => /Expected a regular, non-executable file at pnpm-lock\.yaml/u.test(line)));
+  });
+});

@@ -1,17 +1,27 @@
-import { constants, closeSync, fstatSync, globSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
+import { constants, closeSync, fstatSync, globSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { join, posix } from 'node:path';
 import { git, gitCheckout } from './check-selection.mjs';
 import { npmInstanceFingerprint, traceNpmDependency } from './npm-dependency-tree.mjs';
 import { ts } from './step-boundaries.mjs';
-import { inventoryPath, isSourcePath } from './step-scope.mjs';
+import { inventoryPath, isSourcePath, resolveAppScope } from './step-scope.mjs';
 
 const packagePath = 'package.json';
 const lockPath = 'package-lock.json';
+const pnpmLockFilename = 'pnpm-lock.yaml';
+const pnpmWorkspaceFiles = new Set(['pnpm-workspace.yaml', '.pnpmfile.cjs', 'pnpmfile.cjs']);
+const pnpmMarkerFiles = [pnpmLockFilename, ...pnpmWorkspaceFiles];
+const otherLockOrConfigFiles = ['npm-shrinkwrap.json', '.npmrc', 'yarn.lock', 'bun.lock', 'bun.lockb'];
 const exampleInventory = /^examples\/.+\/\.owenflow-policy\.json$/u;
 const ignoredDirectories = ['.git', 'node_modules', 'dist'];
-const npmConfiguration = /(?:^|\/)(?:\.npmrc|npm-shrinkwrap\.json|(?:yarn|pnpm|bun)\.lock(?:b|\.yaml)?)$/u;
+const npmConfiguration = /(?:^|\/)(?:\.npmrc|npm-shrinkwrap\.json|yarn\.lock|bun\.lockb?)$/u;
 const opaqueResolutionConfig = /^(?:rollup|vite|webpack|esbuild|babel|next|swc)\.config\.[^/]+$/u;
+const isPnpmLockfilePath = (path) => posix.basename(path) === pnpmLockFilename;
+const isPnpmWorkspacePath = (path) => pnpmWorkspaceFiles.has(posix.basename(path));
+const hasPnpmPackageConfig = (manifest) => Boolean(
+  manifest && ((typeof manifest.packageManager === 'string' && /^pnpm@/u.test(manifest.packageManager)) ||
+    Object.hasOwn(manifest, 'pnpm')),
+);
 
 function requirePath(path) {
   if (!/^(?:[\w.-]+\/)*[\w.-]+$/u.test(path) || path.split('/').some((part) => part === '.' || part === '..')) {
@@ -19,8 +29,19 @@ function requirePath(path) {
   }
 }
 
+function requireChangedPath(prefix, path) {
+  if (typeof path !== 'string' || !path || path.startsWith('/') || /[\\\u0000]/u.test(path)) {
+    throw new Error(`Unsupported changed path: ${JSON.stringify(path)}`);
+  }
+  const repoPath = posix.join(prefix, path);
+  if (repoPath === '.' || repoPath === '..' || repoPath.startsWith('../') || repoPath.startsWith('/')) {
+    throw new Error(`Changed path escapes checkout root: ${JSON.stringify(path)}`);
+  }
+  return repoPath;
+}
+
 function candidateReader(root) {
-  return (path) => {
+  const inspect = (path) => {
     requirePath(path);
     const parts = path.split('/');
     const file = parts.pop();
@@ -35,16 +56,27 @@ function candidateReader(root) {
     const stat = lstatSync(absolute, { throwIfNoEntry: false });
     if (!stat) return undefined;
     if (!stat.isFile() || (stat.mode & 0o111) !== 0) throw new Error(`Expected a regular, non-executable file at ${path}`);
-    const fd = openSync(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino || (opened.mode & 0o111) !== 0) {
-        throw new Error(`File changed while opening ${path}`);
+    return { absolute, stat };
+  };
+  return {
+    hasFile(path) {
+      return inspect(path) !== undefined;
+    },
+    read(path) {
+      const target = inspect(path);
+      if (!target) return undefined;
+      const { absolute, stat } = target;
+      const fd = openSync(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const opened = fstatSync(fd);
+        if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino || (opened.mode & 0o111) !== 0) {
+          throw new Error(`File changed while opening ${path}`);
+        }
+        return readFileSync(fd, 'utf8');
+      } finally {
+        closeSync(fd);
       }
-      return readFileSync(fd, 'utf8');
-    } finally {
-      closeSync(fd);
-    }
+    },
   };
 }
 
@@ -53,15 +85,22 @@ function baselineReader(root, baseline) {
     const tab = entry.indexOf('\t');
     return [entry.slice(tab + 1), entry.slice(0, tab)];
   }));
+  const blobOid = (path) => {
+    requirePath(path);
+    const entry = entries.get(path);
+    if (!entry) return undefined;
+    const match = /^100644 blob ([0-9a-f]+)$/u.exec(entry);
+    if (!match) throw new Error(`Expected a regular, non-executable baseline file at ${path}`);
+    return match[1];
+  };
   return {
     paths: [...entries.keys()],
+    hasFile(path) {
+      return blobOid(path) !== undefined;
+    },
     read(path) {
-      requirePath(path);
-      const entry = entries.get(path);
-      if (!entry) return undefined;
-      const match = /^100644 blob ([0-9a-f]+)$/u.exec(entry);
-      if (!match) throw new Error(`Expected a regular, non-executable baseline file at ${path}`);
-      return git(root, 'cat-file', 'blob', match[1]);
+      const oid = blobOid(path);
+      return oid === undefined ? undefined : git(root, 'cat-file', 'blob', oid);
     },
   };
 }
@@ -92,15 +131,17 @@ function readJson(read, path) {
   return contents;
 }
 
-function snapshot(read, findOpaqueConfig) {
+function snapshot(reader, findOpaqueConfig) {
+  const exists = new Map();
   const content = new Map();
   const json = new Map();
   const memoize = (cache, fetch) => (path) => {
     if (!cache.has(path)) cache.set(path, fetch(path));
     return cache.get(path);
   };
-  const source = memoize(content, read);
+  const source = memoize(content, reader.read);
   return {
+    hasFile: memoize(exists, reader.hasFile),
     read: source,
     json: memoize(json, (path) => readJson(source, path)),
     opaqueConfig: memoize(new Map(), findOpaqueConfig),
@@ -159,10 +200,46 @@ function checkResolutionConfig({ read, opaqueConfig }, file, specifier) {
   }
 }
 
-function checkEnclosingWorkspaces(json, installationDirectory) {
-  for (const directory of ancestors(posix.dirname(installationDirectory))) {
+function checkPnpmAncestors(snapshot, appDirectory, limitation) {
+  for (const directory of ancestors(appDirectory)) {
+    for (const marker of pnpmMarkerFiles) {
+      const markerPath = posix.join(directory, marker);
+      try {
+        if (snapshot.hasFile(markerPath)) {
+          limitation(`${markerPath}: pnpm workspace or lockfile dependency attribution is unsupported`);
+        }
+      } catch (error) {
+        limitation(`${directory}: ${error.message}`);
+      }
+    }
     const manifestPath = posix.join(directory, packagePath);
-    const workspace = json(manifestPath)?.workspaces;
+    try {
+      const manifest = snapshot.json(manifestPath);
+      if (hasPnpmPackageConfig(manifest)) {
+        limitation(`${manifestPath}: pnpm package manager configuration is unsupported for dependency attribution`);
+      }
+    } catch (error) {
+      limitation(`${directory}: ${error.message}`);
+    }
+  }
+}
+
+function checkEnclosingWorkspaces(snapshot, installationDirectory) {
+  const { json, hasFile } = snapshot;
+  for (const directory of ancestors(posix.dirname(installationDirectory))) {
+    for (const marker of pnpmMarkerFiles) {
+      const markerPath = posix.join(directory, marker);
+      if (hasFile(markerPath)) {
+        throw new Error(`Unsupported pnpm workspace or lockfile resolution in ${markerPath}`);
+      }
+    }
+    const manifestPath = posix.join(directory, packagePath);
+    const manifest = json(manifestPath);
+    if (!manifest) continue;
+    if (hasPnpmPackageConfig(manifest)) {
+      throw new Error(`Unsupported pnpm workspace or lockfile resolution in ${manifestPath}`);
+    }
+    const workspace = manifest.workspaces;
     if (workspace === undefined) continue;
     const relative = posix.relative(directory, installationDirectory);
     // Only rule out ownership for simple positive patterns with unambiguous path matching.
@@ -175,18 +252,30 @@ function checkEnclosingWorkspaces(json, installationDirectory) {
   }
 }
 
-function installation({ read, json }, file, name) {
+function installation(snapshot, file, name) {
+  const { json, hasFile } = snapshot;
   for (const directory of ancestors(posix.dirname(file))) {
+    for (const marker of pnpmMarkerFiles) {
+      const markerPath = posix.join(directory, marker);
+      if (hasFile(markerPath)) {
+        throw new Error(`Unsupported pnpm workspace or lockfile resolution in ${markerPath}`);
+      }
+    }
     const manifestPath = posix.join(directory, packagePath);
     const manifest = json(manifestPath);
     const lockfilePath = posix.join(directory, lockPath);
     const lockfile = json(lockfilePath);
+    if (hasPnpmPackageConfig(manifest)) {
+      throw new Error(`Unsupported pnpm workspace or lockfile resolution in ${manifestPath}`);
+    }
     if (!manifest && !lockfile) continue;
-    if (!manifest || !lockfile) throw new Error(`Missing installation manifest or lockfile in ${directory}`);
+    if (!manifest || !lockfile) {
+      if (directory !== '.') checkEnclosingWorkspaces(snapshot, directory);
+      throw new Error(`Missing installation manifest or lockfile in ${directory}`);
+    }
     if (manifest.name === name || manifest.workspaces || manifest.overrides || manifest.packageManager &&
         !/^npm@/u.test(manifest.packageManager) ||
-        ['npm-shrinkwrap.json', '.npmrc', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']
-          .some((config) => read(posix.join(directory, config)) !== undefined)) {
+        otherLockOrConfigFiles.some((config) => hasFile(posix.join(directory, config)))) {
       throw new Error(`Unsupported package resolution in ${directory}`);
     }
     const categories = ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies'];
@@ -199,7 +288,7 @@ function installation({ read, json }, file, name) {
     if (declared.some((key) => /[:/\\]/u.test(manifest[key][name]))) {
       throw new Error(`Unsupported source or alias for ${name} in ${manifestPath}`);
     }
-    if (directory !== '.') checkEnclosingWorkspaces(json, directory);
+    if (directory !== '.') checkEnclosingWorkspaces(snapshot, directory);
     return { directory, lockfile, lockfilePath };
   }
   throw new Error(`No npm installation found for ${name}`);
@@ -305,15 +394,21 @@ function traceStep(snapshot, step, privateFiles, limitation) {
 function snapshotTraces(snapshot, manifests, limitation) {
   const steps = new Map();
   const unknown = new Set();
+  const checkedApps = new Set();
   for (const manifest of manifests) {
+    const appDirectory = posix.dirname(manifest);
+    if (!checkedApps.has(appDirectory)) {
+      checkedApps.add(appDirectory);
+      checkPnpmAncestors(snapshot, appDirectory, limitation);
+    }
     try {
       const inventory = snapshot.json(manifest);
       if (!inventory) throw new Error('No enrolled step inventory in this snapshot');
-      for (const [step, privateFiles] of stepInventory(inventory, posix.dirname(manifest))) {
+      for (const [step, privateFiles] of stepInventory(inventory, appDirectory)) {
         steps.set(step, traceStep(snapshot, step, privateFiles, limitation));
       }
     } catch (error) {
-      unknown.add(posix.dirname(manifest));
+      unknown.add(appDirectory);
       limitation(`${manifest}: ${error.message}`);
     }
   }
@@ -334,26 +429,59 @@ function uncertain(snapshot, step, trace) {
   return trace.files.some((file) => data.unknownFiles.has(file));
 }
 
-export function buildStepDependencyReport(root, { baseline, changed, examples = false }) {
+export function buildStepDependencyReport(root, { baseline, changed, examples = false, app } = {}) {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(baseline ?? '') || !Array.isArray(changed)) {
     return { available: false, affectedSteps: [], limitations: ['Baseline or changed paths are unavailable'] };
   }
+  if (examples && app !== undefined) {
+    return { available: false, affectedSteps: [], limitations: ['Cannot combine --app with examples mode'] };
+  }
   try {
     const { treeRoot, prefix } = gitCheckout(root);
+    try {
+      if (git(treeRoot, 'rev-parse', '--verify', '--end-of-options', `${baseline}^{commit}`).trim() !== baseline) {
+        throw new Error();
+      }
+    } catch {
+      throw new Error(`Approved base commit ${baseline} is missing from the checkout`);
+    }
+    if (git(treeRoot, 'ls-files', '--unmerged', '-z') !== '') {
+      throw new Error('The checkout has unresolved merge paths');
+    }
+    const hiddenTrackedPaths = git(treeRoot, 'ls-files', '-v', '-z').split('\0')
+      .filter((entry) => /^[a-zS] /u.test(entry)).map((entry) => JSON.stringify(entry.slice(2)));
+    if (hiddenTrackedPaths.length > 0) {
+      throw new Error(`The checkout has hidden tracked paths: ${hiddenTrackedPaths.join(', ')}`);
+    }
+    if (app !== undefined) {
+      if (prefix !== '' || realpathSync(root) !== realpathSync(treeRoot)) {
+        throw new Error('Provide the repository checkout root when using --app <root-rel>');
+      }
+      resolveAppScope(treeRoot, app);
+    }
+    const changedEntries = changed.map((path) => ({ path, repoPath: requireChangedPath(prefix, path) }));
     const baselineSnapshot = baselineReader(treeRoot, baseline);
     const baselineConfigs = new Map();
     for (const path of baselineSnapshot.paths) {
       const name = posix.basename(path);
       if (opaqueResolutionConfig.test(name)) baselineConfigs.set(posix.dirname(path), name);
     }
-    const baseSnapshot = snapshot(baselineSnapshot.read, (directory) => baselineConfigs.get(directory));
-    const currentSnapshot = snapshot(candidateReader(treeRoot), (directory) =>
-      readdirSync(join(treeRoot, directory)).sort().find((name) => opaqueResolutionConfig.test(name)));
-    const manifests = examples ? [...new Set([
-      ...baselineSnapshot.paths.filter((path) => path.startsWith(prefix) && exampleInventory.test(path.slice(prefix.length)) &&
-        !path.slice(prefix.length).split('/').some((part) => ignoredDirectories.includes(part))),
-      ...currentInventories(treeRoot, prefix),
-    ])].sort() : [posix.join(prefix, inventoryPath)];
+    const baseSnapshot = snapshot(baselineSnapshot, (directory) => baselineConfigs.get(directory));
+    const currentSnapshot = snapshot(candidateReader(treeRoot), (directory) => {
+      const target = join(treeRoot, directory);
+      const stat = lstatSync(target, { throwIfNoEntry: false });
+      if (!stat?.isDirectory()) return undefined;
+      return readdirSync(target).sort().find((name) => opaqueResolutionConfig.test(name));
+    });
+    const manifests = app !== undefined
+      ? [posix.join(app, inventoryPath)]
+      : examples
+        ? [...new Set([
+          ...baselineSnapshot.paths.filter((path) => path.startsWith(prefix) && exampleInventory.test(path.slice(prefix.length)) &&
+            !path.slice(prefix.length).split('/').some((part) => ignoredDirectories.includes(part))),
+          ...currentInventories(treeRoot, prefix),
+        ])].sort()
+        : [posix.join(prefix, inventoryPath)];
     if (manifests.length === 0) throw new Error('No step inventories found');
     const limitations = new Set();
     const before = snapshotTraces(baseSnapshot, manifests, (message) => limitations.add(`Baseline: ${message}`));
@@ -384,13 +512,23 @@ export function buildStepDependencyReport(root, { baseline, changed, examples = 
       }
       if (finding.reasons.size) affectedSteps.push({ ...finding, reasons: [...finding.reasons].sort() });
     }
-    for (const path of changed) {
-      if (/(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json)$/u.test(path)) {
+    for (const { path, repoPath } of changedEntries) {
+      if (isPnpmLockfilePath(path) || isPnpmWorkspacePath(path)) {
+        const kind = isPnpmLockfilePath(path) ? 'pnpm lockfile' : 'pnpm workspace configuration';
+        limitations.add(`${path}: ${kind} dependency attribution is unsupported; full verification is required`);
+        for (const [label, reader] of [['Baseline', baseSnapshot], ['Current', currentSnapshot]]) {
+          try {
+            reader.hasFile(repoPath);
+          } catch (error) {
+            limitations.add(`${label}: ${error.message}`);
+          }
+        }
+      } else if (/(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json)$/u.test(path)) {
         limitations.add(`${path}: shared workflow, adapter, framework, or other installation dependencies cannot be attributed by step imports alone`);
         if (posix.basename(path) !== packagePath) {
           for (const [label, reader] of [['Baseline', baseSnapshot], ['Current', currentSnapshot]]) {
             try {
-              const lockfile = reader.json(posix.join(prefix, path));
+              const lockfile = reader.json(repoPath);
               if (!lockfile) limitations.add(`${label}: ${path}: Missing lockfile`);
               else if (![2, 3].includes(lockfile.lockfileVersion) || !lockfile.packages?.['']) {
                 limitations.add(`${label}: ${path}: Expected npm v2 or v3 lockfile with a packages table and root entry`);
