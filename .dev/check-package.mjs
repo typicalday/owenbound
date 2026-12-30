@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { fullSuites, runTests } from '../tools/check-selection.mjs';
@@ -37,6 +40,206 @@ function run(script, args, cwd, stdio = ['ignore', 'pipe', 'inherit']) {
   return execFileSync(process.execPath, [script, ...args], { cwd, stdio, encoding: 'utf8' });
 }
 
+function isInside(parent, candidate) {
+  const rel = relative(parent, candidate);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+function listFilesRecursive(directory, base = directory) {
+  if (!existsSync(directory)) return [];
+  const results = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const fullPath = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listFilesRecursive(fullPath, base));
+    } else if (entry.isFile()) {
+      results.push(relative(base, fullPath).replaceAll('\\', '/'));
+    }
+  }
+  return results.sort();
+}
+
+function assertFreshPackedDist(unpackedPackageDir, freshDistDir, repoRoot) {
+  const packedDistRoot = join(unpackedPackageDir, 'dist/src');
+  const freshDistRoot = join(freshDistDir, 'src');
+  const packedFiles = listFilesRecursive(packedDistRoot, unpackedPackageDir);
+  const expectedFiles = listFilesRecursive(freshDistRoot, freshDistDir).map((rel) => `dist/${rel}`);
+  const expectedSet = new Set(expectedFiles);
+  const packedSet = new Set(packedFiles);
+
+  for (const file of packedFiles) {
+    if (file !== 'dist/src/recording/invocation-record.schema.json') {
+      const source = file.slice('dist/'.length).replace(/\.(?:js|d\.ts)$/u, '.ts');
+      assert.ok(existsSync(join(repoRoot, source)), `Stale or orphan packed dist output has no current source: ${file}`);
+    }
+    assert.ok(expectedSet.has(file), `Stale or orphan packed dist output not produced by current build: ${file}`);
+  }
+  for (const file of expectedFiles) {
+    assert.ok(packedSet.has(file), `Missing packed dist output for current source: ${file}`);
+    const packedBytes = readFileSync(join(unpackedPackageDir, file));
+    const freshBytes = readFileSync(join(freshDistDir, file.slice('dist/'.length)));
+    assert.equal(
+      sha256(packedBytes),
+      sha256(freshBytes),
+      `Stale packed dist output does not match current src/ build: ${file}`,
+    );
+  }
+}
+
+function assertNoInspectorInRuntime({ manifest, packedFiles, consumerDir, bundleInputs } = {}) {
+  if (manifest) {
+    assert.equal(manifest.bin?.['owenflow-inspect'], undefined, 'Core manifest must not expose owenflow-inspect bin.');
+    assert.equal(manifest.exports?.['./adapters/filesystem'], undefined, 'Core manifest must not export ./adapters/filesystem.');
+    for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+      assert.equal(
+        manifest[field]?.['@typicalday/owenflow-inspect'],
+        undefined,
+        `Inspector package must not appear in runtime ${field}.`,
+      );
+    }
+  }
+  if (packedFiles) {
+    for (const file of packedFiles) {
+      assert.doesNotMatch(
+        file,
+        /(?:^|\/)(?:inspect|owenflow-inspect|adapters\/filesystem)(?:\/|\.|$)/u,
+        `Inspector artifact must not be packed into core tarball: ${file}`,
+      );
+    }
+  }
+  if (consumerDir) {
+    assert.ok(
+      !existsSync(join(consumerDir, 'node_modules/.bin/owenflow-inspect')),
+      'The core installation exposed the optional inspector command',
+    );
+    assert.ok(
+      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenflow-inspect')),
+      'The core installation included @typicalday/owenflow-inspect',
+    );
+  }
+  if (bundleInputs) {
+    for (const file of bundleInputs) {
+      const normalized = file.replaceAll('\\', '/');
+      assert.doesNotMatch(
+        normalized,
+        /(?:^|\/)(?:packages\/inspect|node_modules\/(?:@typicalday\/owenflow-inspect|\.pnpm\/@typicalday\+owenflow-inspect[^/]*))\//u,
+        `Inspector module entered runtime bundle: ${normalized}`,
+      );
+      assert.doesNotMatch(
+        normalized,
+        /(?:^|\/)adapters\/filesystem(?:\.[cm]?[jt]s|\/|$)/u,
+        `Filesystem adapter module entered runtime bundle: ${normalized}`,
+      );
+    }
+  }
+}
+
+function resolvePnpm() {
+  const direct = spawnSync('pnpm', ['--version'], { encoding: 'utf8' });
+  if (direct.status === 0 && direct.stdout.trim()) {
+    const version = direct.stdout.trim();
+    return {
+      command: 'pnpm',
+      prefixArgs: [],
+      version,
+      major: Number.parseInt(version.split('.')[0] ?? '0', 10),
+      env: process.env,
+    };
+  }
+  for (const offline of [true, false]) {
+    const env = {
+      ...process.env,
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+      ...(offline ? { COREPACK_ENABLE_NETWORK: '0' } : {}),
+    };
+    const corepack = spawnSync('corepack', ['pnpm', '--version'], { encoding: 'utf8', env });
+    if (corepack.status === 0 && corepack.stdout.trim()) {
+      const version = corepack.stdout.trim();
+      return {
+        command: 'corepack',
+        prefixArgs: ['pnpm'],
+        version,
+        major: Number.parseInt(version.split('.')[0] ?? '0', 10),
+        env,
+      };
+    }
+  }
+  throw new Error('pnpm (or corepack pnpm) is required to qualify the packed package across pnpm consumers.');
+}
+
+function runPnpm(pnpmTool, args, cwd, stdio = ['ignore', 'pipe', 'inherit']) {
+  return execFileSync(pnpmTool.command, [...pnpmTool.prefixArgs, ...args], {
+    cwd,
+    env: pnpmTool.env,
+    stdio,
+    encoding: 'utf8',
+  });
+}
+
+function stageLocalDependencyTarball(pkgName, expectedVersion, destinationDir) {
+  const sourceDir = join(root, 'node_modules', ...pkgName.split('/'));
+  assert.ok(existsSync(sourceDir), `Missing installed runtime dependency ${pkgName} under node_modules.`);
+  const installedPkg = JSON.parse(readFileSync(join(sourceDir, 'package.json'), 'utf8'));
+  assert.equal(installedPkg.version, expectedVersion, `Expected ${pkgName}@${expectedVersion}, found ${installedPkg.version}.`);
+  const stageRoot = join(destinationDir, 'dep-stage');
+  rmSync(stageRoot, { recursive: true, force: true });
+  cpSync(sourceDir, join(stageRoot, 'package'), { recursive: true });
+  const stem = pkgName.replace(/^@/u, '').replaceAll('/', '-');
+  const tgzPath = join(destinationDir, `${stem}-${expectedVersion}.tgz`);
+  execFileSync('tar', ['-czf', tgzPath, '-C', stageRoot, 'package']);
+  rmSync(stageRoot, { recursive: true, force: true });
+  return tgzPath;
+}
+
+function installCoreInConsumer({ manager, directory, tarball, pkg, pnpmTool, pnpmStoreDir, cfSchemaTarball }) {
+  const baseManifest = {
+    name: `owenflow-${manager}-consumer`,
+    private: true,
+    type: 'module',
+  };
+  if (manager === 'npm') {
+    writeFileSync(join(directory, 'package.json'), JSON.stringify(baseManifest));
+    run(npm, [
+      'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--prefer-offline',
+      tarball,
+    ], directory);
+    const installed = JSON.parse(run(npm, ['ls', '--omit=dev', '--all', '--json'], directory));
+    assert.deepEqual(Object.keys(installed.dependencies), [pkg.name]);
+    assert.deepEqual(Object.keys(installed.dependencies[pkg.name].dependencies), ['@cfworker/json-schema']);
+  } else {
+    const cfVersion = pkg.dependencies['@cfworker/json-schema'];
+    const overrideKey = `@cfworker/json-schema@${cfVersion}`;
+    const overrideValue = `file:${cfSchemaTarball}`;
+    const manifest = {
+      ...baseManifest,
+      dependencies: {
+        [pkg.name]: `file:${tarball}`,
+      },
+      ...(pnpmTool.major < 10 ? { pnpm: { overrides: { [overrideKey]: overrideValue } } } : {}),
+    };
+    writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest));
+    if (pnpmTool.major >= 10) {
+      writeFileSync(
+        join(directory, 'pnpm-workspace.yaml'),
+        `overrides:\n  ${JSON.stringify(overrideKey)}: ${JSON.stringify(overrideValue)}\n`,
+      );
+    }
+    runPnpm(pnpmTool, ['install', '--offline', '--ignore-scripts', '--store-dir', pnpmStoreDir], directory);
+    const [installed] = JSON.parse(runPnpm(pnpmTool, ['ls', '--prod', '--depth', 'Infinity', '--json'], directory));
+    assert.deepEqual(Object.keys(installed.dependencies), [pkg.name]);
+    assert.deepEqual(Object.keys(installed.dependencies[pkg.name].dependencies), ['@cfworker/json-schema']);
+    assert.ok(existsSync(join(directory, 'node_modules/.pnpm')), 'Expected pnpm virtual store at node_modules/.pnpm.');
+    assert.ok(
+      !existsSync(join(directory, 'node_modules/@cfworker/json-schema')),
+      'Expected pnpm consumer to keep @cfworker/json-schema non-hoisted.',
+    );
+  }
+  for (const dependency of ['hono', 'typescript']) {
+    assert.ok(!existsSync(join(directory, 'node_modules', dependency)));
+  }
+  assertNoInspectorInRuntime({ consumerDir: directory });
+}
+
 function commitFixture(directory, files) {
   const git = (...args) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' });
   git('init', '--quiet', '--object-format=sha1');
@@ -44,6 +247,261 @@ function commitFixture(directory, files) {
   git('-c', 'user.name=Fixture Owner', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgSign=false',
     'commit', '--quiet', '-m', 'Approve the independent consumer step');
   return git('rev-parse', 'HEAD').trim();
+}
+
+function listCommitableFiles(directory) {
+  const excluded = new Set(['node_modules', 'dist', '.git']);
+  const results = [];
+  function walk(current) {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (excluded.has(entry.name)) continue;
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) walk(fullPath);
+      else if (entry.isFile()) results.push(relative(directory, fullPath).replaceAll('\\', '/'));
+    }
+  }
+  walk(directory);
+  return results.sort();
+}
+
+function loadWorkerdToolchain() {
+  const workerdDir = join(root, '.dev/workerd');
+  if (!existsSync(join(workerdDir, 'node_modules/.bin/workerd')) || !existsSync(join(workerdDir, 'node_modules/esbuild'))) {
+    run(npm, ['--prefix', '.dev/workerd', 'ci', '--prefer-offline', '--ignore-scripts'], root, 'inherit');
+  }
+  const workerdRequire = createRequire(join(workerdDir, 'package.json'));
+  const { default: workerdBinary, version: workerdVersion } = workerdRequire('workerd');
+  const { build: esbuild } = workerdRequire('esbuild');
+  return { workerdBinary, workerdVersion, esbuild };
+}
+
+async function qualifyStarterOnWorkerd({ manager, starterDir, workerdDir, workerdBinary, esbuild, repoRoot }) {
+  const realRepo = realpathSync(repoRoot);
+  const realStarter = realpathSync(starterDir);
+  const realInstalledPkg = realpathSync(join(starterDir, 'node_modules/@typicalday/owenflow'));
+  mkdirSync(workerdDir, { recursive: true });
+
+  const workerEntry = join(workerdDir, 'starter-entry.ts');
+  writeFileSync(workerEntry, `
+import { compileWorkflow, defineArtifact, runWorkflow } from '@typicalday/owenflow';
+import { createInvocationRecorder } from '@typicalday/owenflow/recording';
+import { decodeInvocationRecord } from '@typicalday/owenflow/recording/format';
+import { r2RecordingSink } from '@typicalday/owenflow/adapters/r2';
+import starterWorker from ${JSON.stringify(join(starterDir, 'worker.ts'))};
+
+const probeArtifact = defineArtifact<{ note: string }>('probe.note', {
+  type: 'object',
+  properties: { note: { type: 'string', minLength: 1 } },
+  required: ['note'],
+  additionalProperties: false,
+});
+const echoWorkflow = compileWorkflow({
+  inputs: { note: probeArtifact },
+  outputs: { note: probeArtifact },
+  steps: [],
+});
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.method === 'GET' && url.pathname === '/recording-check') {
+      const stored = new Map<string, string>();
+      const fakeBucket = {
+        async put(key: string, value: string, options: { onlyIf: Headers }) {
+          if (options.onlyIf.get('If-None-Match') !== '*') throw new Error('Expected conditional put');
+          if (stored.has(key)) return null;
+          stored.set(key, value);
+          return {};
+        },
+      };
+      const recorder = createInvocationRecorder({
+        workflow: echoWorkflow,
+        entrypoint: 'http',
+        workflowName: 'starter-probe',
+        workflowRevision: '1',
+      });
+      await runWorkflow(echoWorkflow, {
+        recording: recorder,
+        inputs: { note: { note: 'secret-probe-payload' } },
+      });
+      const record = recorder.finish({
+        status: 'succeeded',
+        outputs: [{ port: 'note', transport: 'body' }],
+        transport: { kind: 'http', method: 'GET', route: '/recording-check', status: 200 },
+      });
+      const sink = r2RecordingSink(fakeBucket);
+      await sink.write(record);
+      const saved = stored.get(\`runs/\${record.invocationId}.json\`);
+      if (!saved || saved.includes('secret-probe-payload')) {
+        return Response.json({ ok: false }, { status: 500 });
+      }
+      const decoded = decodeInvocationRecord(JSON.parse(saved));
+      return Response.json({ ok: decoded.invocationId === record.invocationId, status: decoded.outcome.status });
+    }
+    return starterWorker.fetch(request);
+  },
+};
+`);
+
+  const { metafile } = await esbuild({
+    entryPoints: [workerEntry],
+    outfile: join(workerdDir, 'worker.mjs'),
+    absWorkingDir: starterDir,
+    bundle: true,
+    conditions: ['workerd', 'worker', 'browser'],
+    format: 'esm',
+    metafile: true,
+    nodePaths: [join(starterDir, 'node_modules')],
+    platform: 'browser',
+    target: 'es2022',
+    tsconfigRaw: { compilerOptions: {} },
+  });
+
+  const resolvedInputs = Object.keys(metafile.inputs).map((entry) => {
+    const abs = resolve(starterDir, entry);
+    return existsSync(abs) ? realpathSync(abs) : abs;
+  });
+  const fromInstalled = resolvedInputs
+    .filter((file) => isInside(realInstalledPkg, file))
+    .map((file) => file.replaceAll('\\', '/'));
+  assert.ok(
+    fromInstalled.some((file) => file.endsWith('/dist/src/core/index.js')),
+    `Expected ${manager} workerd bundle to resolve core entry from installed tarball.`,
+  );
+  assert.ok(
+    fromInstalled.some((file) => file.endsWith('/dist/src/recording/recorder.js')),
+    `Expected ${manager} workerd bundle to resolve recording entry from installed tarball.`,
+  );
+  assert.ok(
+    fromInstalled.some((file) => file.endsWith('/dist/src/adapters/r2/index.js')),
+    `Expected ${manager} workerd bundle to resolve R2 adapter entry from installed tarball.`,
+  );
+  const realWorkerdDir = realpathSync(workerdDir);
+  for (const file of resolvedInputs) {
+    assert.ok(!isInside(join(realRepo, 'src'), file), `Bundled repository src/ file into ${manager} Worker: ${file}`);
+    assert.ok(!isInside(join(realRepo, 'dist'), file), `Bundled repository dist/ file into ${manager} Worker: ${file}`);
+    assert.ok(
+      isInside(realStarter, file) || isInside(realWorkerdDir, file),
+      `Bundled unexpected file outside ${manager} consumer into Worker: ${file}`,
+    );
+  }
+  assertNoInspectorInRuntime({ bundleInputs: resolvedInputs });
+
+  // Negative controls: workerd bundling must reject inspector or filesystem adapter imports in the core runtime consumer.
+  for (const [label, specifier] of [
+    ['inspector package', '@typicalday/owenflow-inspect/filesystem'],
+    ['unexported filesystem adapter', '@typicalday/owenflow/adapters/filesystem'],
+  ]) {
+    const badEntry = join(workerdDir, `bad-${label.replaceAll(' ', '-')}.mjs`);
+    writeFileSync(badEntry, `import { fileRecordingSink } from ${JSON.stringify(specifier)};\nexport default { fetch() { return new Response(String(Boolean(fileRecordingSink))); } };\n`);
+    await assert.rejects(
+      esbuild({
+        entryPoints: [badEntry],
+        outfile: join(workerdDir, `bad-${label.replaceAll(' ', '-')}.out.mjs`),
+        absWorkingDir: starterDir,
+        bundle: true,
+        conditions: ['workerd', 'worker', 'browser'],
+        format: 'esm',
+        logLevel: 'silent',
+        nodePaths: [join(starterDir, 'node_modules')],
+        platform: 'browser',
+        target: 'es2022',
+        tsconfigRaw: { compilerOptions: {} },
+      }),
+      `Expected ${manager} workerd bundle to reject ${label} import (${specifier}).`,
+    );
+  }
+
+  const fixtures = [
+    {
+      name: 'approve',
+      body: readFileSync(join(starterDir, 'fixtures/approve.json'), 'utf8'),
+      status: 200,
+      expected: { approved: true, requestId: 'req-1001', risk: 'low', approvedCents: 4500 },
+    },
+    {
+      name: 'refuse-over-limit',
+      body: readFileSync(join(starterDir, 'fixtures/refuse-over-limit.json'), 'utf8'),
+      status: 409,
+      expected: { approved: false, requestId: 'req-1003', reason: 'over-limit' },
+    },
+    {
+      name: 'refuse-high-risk',
+      body: readFileSync(join(starterDir, 'fixtures/refuse-high-risk.json'), 'utf8'),
+      status: 409,
+      expected: { approved: false, requestId: 'req-1004', reason: 'high-risk' },
+    },
+    {
+      name: 'refuse-summary',
+      body: readFileSync(join(starterDir, 'fixtures/refuse-summary.json'), 'utf8'),
+      status: 409,
+      expected: { approved: false, requestId: 'req-1005', reason: 'insufficient-summary' },
+    },
+    {
+      name: 'invalid-ingress',
+      body: JSON.stringify({ requestId: 'req-bad', category: 'unknown', amountCents: 0, summary: ' ' }),
+      status: 400,
+      expected: { error: 'Invalid request payload.' },
+    },
+    {
+      name: 'malformed-json',
+      body: '{not-json',
+      status: 400,
+      expected: { error: 'Expected a JSON request body.' },
+    },
+  ];
+
+  writeFileSync(join(workerdDir, 'probe.mjs'), `
+const cases = ${JSON.stringify(fixtures)};
+const canonical = (value) => JSON.stringify(Object.entries(value).sort());
+
+export default {
+  async test(_controller, { APP }) {
+    for (const item of cases) {
+      const response = await APP.fetch('https://starter.test/requests', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: item.body,
+      });
+      const actual = await response.json();
+      if (response.status !== item.status || canonical(actual) !== canonical(item.expected)) {
+        throw new Error(\`\${item.name}: expected HTTP \${item.status} \${JSON.stringify(item.expected)}, got HTTP \${response.status} \${JSON.stringify(actual)}\`);
+      }
+    }
+    const missing = await APP.fetch('https://starter.test/health');
+    if (missing.status !== 404) {
+      throw new Error(\`Expected HTTP 404 on GET /health, got \${missing.status}\`);
+    }
+    const recorded = await APP.fetch('https://starter.test/recording-check');
+    const recordedBody = await recorded.json();
+    if (recorded.status !== 200 || recordedBody.ok !== true || recordedBody.status !== 'succeeded') {
+      throw new Error(\`Portable recording check failed on workerd: HTTP \${recorded.status} \${JSON.stringify(recordedBody)}\`);
+    }
+  },
+};
+`);
+  writeFileSync(join(workerdDir, 'starter.wd-test'), `using Workerd = import "/workerd/workerd.capnp";
+
+const tests :Workerd.Config = (services = [
+  (name = "internet", network = (allow = [])),
+  (name = "application", worker = (
+    compatibilityDate = "2025-06-17",
+    modules = [(name = "worker", esModule = embed "worker.mjs")],
+  )),
+  (name = "integration", worker = (
+    compatibilityDate = "2025-06-17",
+    modules = [(name = "probe", esModule = embed "probe.mjs")],
+    bindings = [(name = "APP", service = "application")],
+  )),
+]);
+`);
+
+  execFileSync(workerdBinary, ['test', 'starter.wd-test', 'integration'], {
+    cwd: workerdDir,
+    env: {},
+    stdio: 'inherit',
+    timeout: 30_000,
+  });
 }
 
 try {
@@ -56,8 +514,11 @@ try {
   const tarball = join(scratch, packed.filename);
   const testedDigest = sha256(readFileSync(tarball));
   const app = join(scratch, 'customer');
+  const pnpmApp = join(scratch, 'customer-pnpm');
   const tools = join(scratch, 'trusted-tools');
+  const pnpmStoreDir = join(scratch, 'pnpm-store');
   mkdirSync(join(app, 'steps'), { recursive: true });
+  mkdirSync(pnpmApp, { recursive: true });
   mkdirSync(tools);
   const files = new Set(packed.files.map(({ path }) => path));
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -76,6 +537,7 @@ try {
   assert.deepEqual(manifest.exports, pkg.exports);
   assert.deepEqual(manifest.bin, pkg.bin);
   assert.deepEqual(manifest.dependencies, pkg.dependencies);
+  assert.deepEqual(Object.keys(manifest.dependencies ?? {}), ['@cfworker/json-schema']);
   assert.ok(files.has('README.md'), 'Missing README.md');
   assert.ok(files.has('LICENSE'), 'Missing LICENSE');
   const recordingSchema = 'dist/src/recording/invocation-record.schema.json';
@@ -103,33 +565,96 @@ try {
   assert.ok(files.has(pkg.bin['owenflow-check']));
   assert.equal(pkg.bin['owenflow-inspect'], undefined);
   assert.equal(pkg.exports['./adapters/filesystem'], undefined);
+  assertNoInspectorInRuntime({ manifest, packedFiles: files });
   for (const module of ['step-dependency-report', 'npm-dependency-tree']) {
     assert.ok(files.has(`tools/${module}.mjs`), `Missing dependency reporting module ${module}`);
   }
-  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'owenflow-package-check', private: true, type: 'module' }));
+
+  // Negative controls for inspector-in-runtime guard.
+  assert.throws(
+    () => assertNoInspectorInRuntime({
+      manifest: { ...manifest, dependencies: { ...manifest.dependencies, '@typicalday/owenflow-inspect': pkg.version } },
+    }),
+    /Inspector package must not appear in runtime dependencies/u,
+  );
+  assert.throws(
+    () => assertNoInspectorInRuntime({
+      bundleInputs: [join(root, 'packages/inspect/filesystem/store.mjs')],
+    }),
+    /Inspector module entered runtime bundle/u,
+  );
+  assert.throws(
+    () => assertNoInspectorInRuntime({
+      bundleInputs: ['/tmp/consumer/node_modules/@typicalday/owenflow-inspect/filesystem/store.mjs'],
+    }),
+    /Inspector module entered runtime bundle/u,
+  );
+
+  // Install trusted tooling (TypeScript + @types/node + core tarball) once for consumer checks and fresh dist check.
   writeFileSync(join(tools, 'package.json'), JSON.stringify({ name: 'trusted-owenflow-policy-check', private: true }));
   run(npm, [
-    'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock',
-    tarball,
-  ], app);
-  const installed = JSON.parse(run(npm, ['ls', '--omit=dev', '--all', '--json'], app));
-  assert.deepEqual(Object.keys(installed.dependencies), [pkg.name]);
-  assert.deepEqual(Object.keys(installed.dependencies[pkg.name].dependencies), ['@cfworker/json-schema']);
-  for (const dependency of ['hono', 'typescript']) {
-    assert.ok(!existsSync(join(app, 'node_modules', dependency)));
-  }
-  const inspectorBin = join(app, 'node_modules/.bin/owenflow-inspect');
-  assert.ok(!existsSync(inspectorBin), 'The core installation exposed the optional inspector command');
-  // Run the portable probe in the core-only consumer.
+    'install', '--save-dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--prefer-offline',
+    tarball, 'typescript@5.9.3', `@types/node@${pkg.devDependencies['@types/node']}`,
+  ], tools);
+  const tsc = join(tools, 'node_modules/typescript/bin/tsc');
+  const trustedTypeRoots = join(tools, 'node_modules/@types');
+
+  // Verify packed dist/src matches a fresh TypeScript build of current src/ and exercise stale-dist negative controls.
+  const unpackedCoreRoot = join(scratch, 'unpacked-core');
+  const freshDistDir = join(scratch, 'fresh-dist');
+  mkdirSync(unpackedCoreRoot);
+  execFileSync('tar', ['-xzf', tarball, '-C', unpackedCoreRoot]);
+  run(tsc, ['-p', 'tsconfig.build.json', '--outDir', freshDistDir], root, 'inherit');
+  const unpackedPackageDir = join(unpackedCoreRoot, 'package');
+  assertFreshPackedDist(unpackedPackageDir, freshDistDir, root);
+
+  const staleControlDir = join(scratch, 'stale-dist-control');
+  cpSync(unpackedPackageDir, staleControlDir, { recursive: true });
+  const coreEntryFile = join(staleControlDir, 'dist/src/core/index.js');
+  const originalCoreEntry = readFileSync(coreEntryFile, 'utf8');
+  writeFileSync(coreEntryFile, `${originalCoreEntry}\n// stale dist mutation\n`);
+  assert.throws(
+    () => assertFreshPackedDist(staleControlDir, freshDistDir, root),
+    /Stale packed dist output/u,
+  );
+  writeFileSync(coreEntryFile, originalCoreEntry);
+
+  const orphanFile = join(staleControlDir, 'dist/src/core/orphan-stale.js');
+  writeFileSync(orphanFile, 'export const orphan = true;\n');
+  assert.throws(
+    () => assertFreshPackedDist(staleControlDir, freshDistDir, root),
+    /Stale or orphan packed dist output/u,
+  );
+  rmSync(orphanFile);
+
+  const verificationEntry = join(staleControlDir, 'dist/src/verification/index.js');
+  rmSync(verificationEntry);
+  assert.throws(
+    () => assertFreshPackedDist(staleControlDir, freshDistDir, root),
+    /Missing packed dist output/u,
+  );
+  console.log('Verified packed dist/src freshness against current src/ and stale-dist negative controls.');
+
+  const pnpmTool = resolvePnpm();
+  const cfSchemaTarball = stageLocalDependencyTarball(
+    '@cfworker/json-schema',
+    pkg.dependencies['@cfworker/json-schema'],
+    scratch,
+  );
+
+  // Fresh npm core-only consumer on Node.
+  installCoreInConsumer({ manager: 'npm', directory: app, tarball, pkg, pnpmTool, pnpmStoreDir, cfSchemaTarball });
   const installedProbe = join(app, 'recording-consumer.mjs');
   cpSync(join(root, '.dev/fixtures/recording-consumer.mjs'), installedProbe);
   run(installedProbe, [], scratch);
-
   rmSync(installedProbe);
-  run(npm, [
-    'install', '--save-dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock',
-    tarball, 'typescript@5.9.3',
-  ], tools);
+
+  // Fresh pnpm core-only consumer on Node.
+  installCoreInConsumer({ manager: 'pnpm', directory: pnpmApp, tarball, pkg, pnpmTool, pnpmStoreDir, cfSchemaTarball });
+  const pnpmProbe = join(pnpmApp, 'recording-consumer.mjs');
+  cpSync(join(root, '.dev/fixtures/recording-consumer.mjs'), pnpmProbe);
+  run(pnpmProbe, [], pnpmApp);
+  rmSync(pnpmProbe);
 
   writeFileSync(join(app, 'contract.ts'), `
 import { ArtifactDefinition } from "@typicalday/owenflow/artifact";
@@ -154,7 +679,7 @@ export const revise: ReviseHandler = ({ inputs }) => ({ revised: { text: inputs.
 `;
   writeFileSync(join(app, stepPath), initial);
   writeFileSync(join(app, '.owenflow-policy.json'), JSON.stringify({ steps: [{ path: stepPath, contract: 'contract.ts' }] }));
-  writeFileSync(join(app, 'consumer.mts'), `
+  const consumerSource = `
 import { compileWorkflow, describeWorkflow, runWorkflow } from "@typicalday/owenflow";
 import type { TraceEvent } from "@typicalday/owenflow";
 import { StepDefinition } from "@typicalday/owenflow/step-api";
@@ -189,11 +714,13 @@ if (text !== "Owenflow" || describeWorkflow(workflow).steps.length !== 1 ||
   throw new Error("Unexpected output from isolated Owenflow consumer");
 }
 console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: plan.selected[0]?.id }));
-`);
+`;
+  writeFileSync(join(app, 'consumer.mts'), consumerSource);
   const base = commitFixture(app, ['package.json', 'consumer.mts', 'contract.ts', '.owenflow-policy.json', stepPath]);
   const valid = initial.replace('inputs.original.text', 'inputs.original.text.trim()');
   writeFileSync(join(app, stepPath), valid);
   const policy = join(tools, 'node_modules', '.bin', 'owenflow-policy');
+  const check = join(tools, 'node_modules', '.bin', 'owenflow-check');
   const policyArgs = [app, base, stepPath];
   run(policy, policyArgs, tools, 'inherit');
   const withoutTypeScript = spawnSync(process.execPath, [
@@ -221,9 +748,17 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
   writeFileSync(inventory, inventorySource);
   console.log('Consumer policy rejected an ambient effect and changes to the graph or inventory.');
 
-  const tsc = join(tools, 'node_modules/typescript/bin/tsc');
   run(tsc, ['--module', 'NodeNext', '--target', 'ES2023', '--strict', '--outDir', 'dist', 'consumer.mts'], app, 'inherit');
   run(join(app, 'dist/consumer.mjs'), [], app, 'inherit');
+
+  // Compile and run the same consumer TypeScript program against the fresh pnpm installation.
+  mkdirSync(join(pnpmApp, 'steps'), { recursive: true });
+  cpSync(join(app, 'contract.ts'), join(pnpmApp, 'contract.ts'));
+  cpSync(join(app, stepPath), join(pnpmApp, stepPath));
+  writeFileSync(join(pnpmApp, 'consumer.mts'), consumerSource);
+  run(tsc, ['--module', 'NodeNext', '--target', 'ES2023', '--strict', '--outDir', 'dist', 'consumer.mts'], pnpmApp, 'inherit');
+  run(join(pnpmApp, 'dist/consumer.mjs'), [], pnpmApp, 'inherit');
+  console.log(`Verified core-only consumers on Node with npm and pnpm ${pnpmTool.version}.`);
 
   let inspectorTarball;
   if (checksInspector) {
@@ -257,7 +792,7 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
     mkdirSync(local);
     writeFileSync(join(local, 'package.json'), JSON.stringify({ name: 'owenflow-inspector-check', private: true, type: 'module' }));
     run(npm, [
-      'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock',
+      'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--prefer-offline',
       tarball, inspectorTarball,
     ], local);
     const localInstalled = JSON.parse(run(npm, ['ls', '--omit=dev', '--all', '--json'], local));
@@ -284,6 +819,105 @@ void [sink, list];
     console.log('Installed inspector package deferred by repository selection.');
   }
 
+  if (fullExamples) {
+    const { workerdBinary, workerdVersion, esbuild } = loadWorkerdToolchain();
+    const starterSource = join(root, 'examples/starter');
+    const ignored = new Set(['node_modules', 'dist', '.git']);
+
+    for (const manager of ['npm', 'pnpm']) {
+      const starterDir = join(scratch, `starter-${manager}`);
+      cpSync(starterSource, starterDir, {
+        recursive: true,
+        filter: (file) => !relative(starterSource, file).split('/').some((part) => ignored.has(part)),
+      });
+      installCoreInConsumer({ manager, directory: starterDir, tarball, pkg, pnpmTool, pnpmStoreDir, cfSchemaTarball });
+
+      // Portable recording and inspector absence probe on Node.
+      const starterProbe = join(starterDir, 'recording-consumer.mjs');
+      cpSync(join(root, '.dev/fixtures/recording-consumer.mjs'), starterProbe);
+      run(starterProbe, [], starterDir);
+      rmSync(starterProbe);
+
+      // Starter CLI execution on Node: approved (exit 0), typed refusal (exit 3), invalid input (exit 2).
+      const approveInput = readFileSync(join(starterDir, 'fixtures/approve.json'), 'utf8');
+      const approvedOutput = run('--disable-warning=ExperimentalWarning', [
+        '--experimental-strip-types', 'cli.ts', approveInput,
+      ], starterDir);
+      assert.deepEqual(JSON.parse(approvedOutput), {
+        approved: true, requestId: 'req-1001', risk: 'low', approvedCents: 4500,
+      });
+
+      const refuseInput = readFileSync(join(starterDir, 'fixtures/refuse-over-limit.json'), 'utf8');
+      const refusedCli = spawnSync(process.execPath, [
+        '--disable-warning=ExperimentalWarning', '--experimental-strip-types', 'cli.ts', refuseInput,
+      ], { cwd: starterDir, encoding: 'utf8' });
+      assert.equal(refusedCli.status, 3, refusedCli.stderr);
+      assert.deepEqual(JSON.parse(refusedCli.stdout), {
+        approved: false, requestId: 'req-1003', reason: 'over-limit',
+      });
+
+      // Strict TypeScript compilation against the consumer's installed @typicalday/owenflow.
+      const starterSuites = fullSuites(starterDir);
+      assert.deepEqual(starterSuites, [
+        'integration.test.ts',
+        'steps/assess-request/run.test.ts',
+        'steps/decide-request/run.test.ts',
+        'workflow.test.ts',
+      ]);
+      run(tsc, [
+        '--module', 'NodeNext', '--target', 'ES2023', '--strict', '--types', 'node', '--typeRoots', trustedTypeRoots,
+        '--exactOptionalPropertyTypes', '--noUncheckedIndexedAccess', '--verbatimModuleSyntax', '--erasableSyntaxOnly',
+        '--rewriteRelativeImportExtensions', '--noEmit',
+        'workflow.ts', 'starter.ts', 'worker.ts', 'cli.ts',
+        ...starterSuites,
+      ], starterDir, 'inherit');
+
+      // Run starter unit, acceptance, and integration suites directly on Node.
+      runTests(starterDir, starterSuites);
+
+      // Trusted owenflow-check and owenflow-policy against a committed baseline.
+      const starterBase = commitFixture(starterDir, listCommitableFiles(starterDir));
+      run(check, ['--full', '--base', starterBase], starterDir, 'inherit');
+
+      const assessStep = 'steps/assess-request/run.ts';
+      const assessPath = join(starterDir, assessStep);
+      const assessOriginal = readFileSync(assessPath, 'utf8');
+      writeFileSync(assessPath, `// Candidate starter step edit\n${assessOriginal}`);
+      const starterPlan = run(check, ['--base', starterBase, '--plan'], starterDir);
+      assert.match(starterPlan, /Verification mode: selective/u);
+      assert.deepEqual([...starterPlan.matchAll(/^Run (\S+) —/gmu)].map(([, file]) => file), [
+        'integration.test.ts',
+        'steps/assess-request/run.test.ts',
+        'workflow.test.ts',
+      ]);
+      assert.match(starterPlan, /^Defer steps\/decide-request\/run\.test\.ts$/mu);
+      run(policy, [starterDir, starterBase, assessStep], tools, 'inherit');
+
+      // Negative control: step handler attempting to import the optional inspector must be rejected by policy.
+      writeFileSync(
+        assessPath,
+        `import { fileRecordingSink } from '@typicalday/owenflow-inspect/filesystem';\nvoid fileRecordingSink;\n${assessOriginal}`,
+      );
+      const inspectorStepRejection = spawnSync(process.execPath, [policy, starterDir, starterBase, assessStep], {
+        cwd: tools, encoding: 'utf8',
+      });
+      assert.equal(inspectorStepRejection.status, 1);
+      assert.match(inspectorStepRejection.stderr, /Import only approved modules/u);
+      writeFileSync(assessPath, assessOriginal);
+
+      // Qualify the same installed consumer on workerd, including inspector-in-runtime negative controls.
+      await qualifyStarterOnWorkerd({
+        manager,
+        starterDir,
+        workerdDir: join(scratch, `workerd-starter-${manager}`),
+        workerdBinary,
+        esbuild,
+        repoRoot: root,
+      });
+      console.log(`Qualified examples/starter from the single tarball on ${manager} (Node + workerd ${workerdVersion}).`);
+    }
+  }
+
   if (!values['smoke-only']) {
     const createOrder = join(scratch, 'order-fixture');
     const orderSource = join(root, 'examples/create-order');
@@ -297,7 +931,8 @@ void [sink, list];
     }
     const orderBase = fullExamples ? commitFixture(createOrder, ['.']) : undefined;
     const installOrder = (...additional) => run(npm, [
-      'install', '--no-save', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', tarball, ...additional,
+      'install', '--no-save', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--prefer-offline',
+      tarball, ...additional,
     ], createOrder);
     if (checksInspector) {
       installOrder();
@@ -318,7 +953,6 @@ void [sink, list];
     const orderSuites = fullSuites(createOrder);
     const orderChecks = fullExamples ? orderSuites : values.suite;
     for (const suite of orderChecks) assert.ok(orderSuites.includes(suite), `Unknown installed order suite ${suite}`);
-    const check = join(tools, 'node_modules', '.bin', 'owenflow-check');
     if (fullExamples) {
       run(tsc, [
         '--module', 'NodeNext', '--target', 'ES2023', '--strict', '--types', 'node',
@@ -383,8 +1017,8 @@ void [sink, list];
       writeFileSync(join(retained, 'VERIFICATION.txt'), [
         `Verification mode: ${examplesMode}`,
         `Git revision: ${execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()}`,
-        'Installed package consumer: passed',
-        `Installed example suites: ${fullExamples ? 'all' : values.suite?.join(', ') ?? 'deferred'}`,
+        'Installed package consumer: passed (npm + pnpm)',
+        `Installed example suites: ${fullExamples ? 'all (starter npm/pnpm Node+workerd, create-order)' : values.suite?.join(', ') ?? 'deferred'}`,
         '',
       ].join('\n'), { flag: 'wx' });
     } catch (error) {
@@ -393,7 +1027,7 @@ void [sink, list];
     }
     console.log(`Retained the tested package in ${retained}.`);
   }
-  console.log(`Verified ${packed.name}@${packed.version} in an isolated project (${packed.entryCount} files, ${packed.size} packed bytes).`);
+  console.log(`Verified ${packed.name}@${packed.version} in isolated npm and pnpm consumers (${packed.entryCount} files, ${packed.size} packed bytes).`);
   console.log(`SHA-256 ${testedDigest}  ${packed.filename}`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });

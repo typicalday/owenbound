@@ -42,9 +42,14 @@ function installCandidates(packages, name, directory) {
 function dependencyMap(entry, field, path) {
   if (!Object.hasOwn(entry, field)) return {};
   const map = entry[field];
-  if (!isRecord(map) || Object.entries(map).some(([name, spec]) =>
-    !validName(name) || typeof spec !== 'string' || !spec)) {
-    throw new Error(`Invalid ${field} at ${path}`);
+  if (!isRecord(map)) throw new Error(`Invalid ${field} at ${path}`);
+  for (const [name, spec] of Object.entries(map)) {
+    if (!validName(name) || typeof spec !== 'string' || !spec) {
+      throw new Error(`Invalid ${field} at ${path}`);
+    }
+    if (/^(?:workspace|catalog):/iu.test(spec)) {
+      throw new Error(`Unsupported workspace or catalog dependency ${name} at ${path}`);
+    }
   }
   return map;
 }
@@ -108,9 +113,17 @@ function describeInstance(entry, { path, name, chain, chainPaths }, packages) {
 }
 
 export function traceNpmDependency(lockfile, { specifier, from }) {
-  if (![2, 3].includes(lockfile?.lockfileVersion) ||
+  if (!isRecord(lockfile) || ![2, 3].includes(lockfile.lockfileVersion) ||
       !isRecord(lockfile.packages) || !isRecord(lockfile.packages[''])) {
     return unknown('Expected an npm package-lock v2 or v3 with a packages table and root entry');
+  }
+  const rootEntry = lockfile.packages[''];
+  if (Object.hasOwn(rootEntry, 'workspaces')) {
+    return unknown('Workspace lockfiles are unsupported; expected a single-package npm package-lock v2 or v3');
+  }
+  if (Object.hasOwn(rootEntry, 'pnpm') ||
+      (typeof rootEntry.packageManager === 'string' && /^pnpm@/u.test(rootEntry.packageManager))) {
+    return unknown('pnpm lockfiles and package manager configurations are unsupported');
   }
   const name = importedName(specifier);
   if (!name || !validSource(from)) return unknown('Expected a bare package import and a repository-relative source path');

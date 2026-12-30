@@ -3,7 +3,9 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { fullSuites, planChecks, reportPlan, reportStepDependencies, runTests } from './check-selection.mjs';
+import {
+  buildVerificationPlan, fullSuites, planChecks, reportPlan, reportStepDependencies, runTests,
+} from './check-selection.mjs';
 
 try {
   const { values } = parseArgs({
@@ -11,11 +13,19 @@ try {
       base: { type: 'string' },
       full: { type: 'boolean' },
       plan: { type: 'boolean' },
+      json: { type: 'boolean' },
       help: { type: 'boolean' },
     },
   });
   if (values.help) {
-    console.log('Usage: owenflow-check [--base <git-revision>] [--full] [--plan]');
+    console.log('Usage: owenflow-check [--base <git-revision>] [--full] [--plan [--json]]');
+  } else if (values.json && !values.plan) {
+    throw new Error('--json requires --plan');
+  } else if (values.json) {
+    const root = process.cwd();
+    const document = await buildVerificationPlan(root, values);
+    console.log(JSON.stringify(document, null, 2));
+    if (document.lint.status !== 'passed') process.exitCode = 1;
   } else {
     const root = process.cwd();
     const plan = planChecks(root, values);

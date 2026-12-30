@@ -120,3 +120,62 @@ test('malformed subpaths cannot resolve as ordinary package imports', () => {
     assert.match(result.reason, /Expected a bare package import/u);
   }
 });
+
+test('parent traversal and non-canonical source paths fail closed', () => {
+  const snapshot = lock({ 'node_modules/pkg': pkg('1.0.0') });
+  for (const from of [
+    '../steps/task.ts', 'apps/../steps/task.ts', '/abs/task.ts', './steps/task.ts',
+    'apps//steps/task.ts', 'apps\\steps\\task.ts', '',
+  ]) {
+    const result = traceNpmDependency(snapshot, { specifier: 'pkg', from });
+    assert.equal(result.status, 'unknown');
+    assert.match(result.reason, /Expected a bare package import and a repository-relative source path/u);
+  }
+});
+
+test('pnpm lockfiles, npm workspace lockfiles, and workspace protocols fail closed without YAML parsing', () => {
+  const pnpmYaml = 'lockfileVersion: "9.0"\nimporters:\n  .:\n    dependencies:\n      pkg:\n        specifier: ^1.0.0\n        version: 1.0.0\n';
+  for (const [snapshot, reason] of [
+    [pnpmYaml, /npm package-lock v2 or v3/u],
+    [{ lockfileVersion: '9.0', importers: {} }, /npm package-lock v2 or v3/u],
+    [{
+      lockfileVersion: 3,
+      packages: { '': { workspaces: ['apps/*'] }, 'node_modules/@vendor/task': pkg('1.0.0') },
+    }, /Workspace lockfiles are unsupported/u],
+    [{
+      lockfileVersion: 3,
+      packages: { '': { packageManager: 'pnpm@9.0.0' }, 'node_modules/@vendor/task': pkg('1.0.0') },
+    }, /pnpm lockfiles and package manager configurations are unsupported/u],
+    [{
+      lockfileVersion: 3,
+      packages: { '': { pnpm: { overrides: {} } }, 'node_modules/@vendor/task': pkg('1.0.0') },
+    }, /pnpm lockfiles and package manager configurations are unsupported/u],
+    [lock({
+      'node_modules/@vendor/task': pkg('1.0.0', { dependencies: { shared: 'workspace:*' } }),
+      'node_modules/shared': pkg('1.0.0'),
+    }), /Unsupported workspace or catalog dependency/u],
+    [lock({
+      'node_modules/@vendor/task': pkg('1.0.0', { dependencies: { shared: 'catalog:' } }),
+      'node_modules/shared': pkg('1.0.0'),
+    }), /Unsupported workspace or catalog dependency/u],
+  ]) {
+    const result = traceNpmDependency(snapshot, importer);
+    assert.equal(result.status, 'unknown');
+    assert.match(result.reason, reason);
+  }
+});
+
+test('embedded app source paths resolve nearest nested or root hoisted npm lockfile entries', () => {
+  const nestedImporter = { specifier: '@vendor/task', from: 'apps/orders/steps/rate/run.ts' };
+  const hoisted = lock({ 'node_modules/@vendor/task': pkg('1.0.0') });
+  const nested = lock({
+    'node_modules/@vendor/task': pkg('1.0.0'),
+    'apps/orders/node_modules/@vendor/task': pkg('2.0.0'),
+  });
+  assert.deepEqual(traceNpmDependency(hoisted, nestedImporter).instances.map(({ path }) => path), [
+    'node_modules/@vendor/task',
+  ]);
+  assert.deepEqual(traceNpmDependency(nested, nestedImporter).instances.map(({ path }) => path), [
+    'apps/orders/node_modules/@vendor/task',
+  ]);
+});

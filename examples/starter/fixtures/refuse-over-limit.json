@@ -1,0 +1,6 @@
+{
+  "requestId": "req-1003",
+  "category": "standard",
+  "amountCents": 25001,
+  "summary": "Expand staging cluster beyond auto-approve cap"
+}

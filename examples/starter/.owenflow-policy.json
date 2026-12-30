@@ -1,0 +1,50 @@
+{
+  "steps": [
+    {
+      "path": "steps/assess-request/run.ts",
+      "contract": "steps/assess-request/contract.ts"
+    },
+    {
+      "path": "steps/decide-request/run.ts",
+      "contract": "steps/decide-request/contract.ts"
+    }
+  ],
+  "isolation": {
+    "steps": [
+      {
+        "path": "steps/assess-request/run.ts",
+        "unit": ["steps/assess-request/run.test.ts"]
+      },
+      {
+        "path": "steps/decide-request/run.ts",
+        "unit": ["steps/decide-request/run.test.ts"]
+      }
+    ],
+    "workflows": [
+      {
+        "path": "workflow.ts",
+        "steps": [
+          "steps/assess-request/run.ts",
+          "steps/decide-request/run.ts"
+        ],
+        "acceptance": ["workflow.test.ts"],
+        "integration": ["integration.test.ts"]
+      }
+    ],
+    "declarations": [
+      "interfaces.ts",
+      "schemas.ts",
+      "artifacts.ts",
+      "steps/assess-request/contract.ts",
+      "steps/decide-request/contract.ts"
+    ],
+    "adapters": [
+      "starter.ts",
+      "worker.ts",
+      "cli.ts"
+    ],
+    "verification": [
+      "fixtures/cases.ts"
+    ]
+  }
+}
