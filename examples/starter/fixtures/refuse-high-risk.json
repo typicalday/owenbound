@@ -1,0 +1,6 @@
+{
+  "requestId": "req-1004",
+  "category": "privileged",
+  "amountCents": 12000,
+  "summary": "Rotate production signing keys for release"
+}

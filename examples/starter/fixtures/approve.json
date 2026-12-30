@@ -1,0 +1,6 @@
+{
+  "requestId": "req-1001",
+  "category": "standard",
+  "amountCents": 4500,
+  "summary": "Provision staging worker quota for load test"
+}
