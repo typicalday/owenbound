@@ -480,7 +480,7 @@ test('resolveReverseDependencies fails closed on incomplete catalogs, conflicts,
   assert.equal(incomplete.fallbackToFull, true);
   assert.equal(incomplete.failureCode, 'incomplete-catalog');
 
-  // 2. Duplicate conflicting catalog entry
+  // 2. Duplicate conflicting catalog entries (including status-only conflict with identical digests/deps)
   const conflictingA = await makeEntry({
     moduleId: 'mod.a',
     revision: '1.0.0',
@@ -492,6 +492,40 @@ test('resolveReverseDependencies fails closed on incomplete catalogs, conflicts,
   });
   assert.equal(dup.ok, false);
   assert.equal(dup.failureCode, 'duplicate-entry');
+
+  // Regression: two structurally valid duplicate entries sharing manifestDigest, integrity.digest,
+  // and dependencies but differing in status (active vs yanked) must fail closed in both input orders.
+  const activeDep = b;
+  const yankedSameDigestDep: ReleaseCatalogEntryV1 = Object.freeze({
+    ...b,
+    status: 'yanked',
+  });
+  const dupActiveFirst = resolveReverseDependencies({
+    entries: [a, activeDep, yankedSameDigestDep],
+    targets: [{ moduleId: 'mod.a', revision: '1.0.0' }],
+  });
+  const dupYankedFirst = resolveReverseDependencies({
+    entries: [a, yankedSameDigestDep, activeDep],
+    targets: [{ moduleId: 'mod.a', revision: '1.0.0' }],
+  });
+  for (const res of [dupActiveFirst, dupYankedFirst]) {
+    assert.equal(res.status, 'fallback');
+    assert.equal(res.ok, false);
+    assert.equal(res.fallbackToFull, true);
+    assert.equal(res.failureCode, 'duplicate-entry');
+    assert.deepEqual(res.directDependents, []);
+    assert.deepEqual(res.transitiveDependents, []);
+    assert.deepEqual(res.affectedModules, []);
+  }
+  assert.equal(canonicalJson(dupActiveFirst), canonicalJson(dupYankedFirst));
+
+  // Identical duplicate entries still deduplicate deterministically.
+  const dupIdentical = resolveReverseDependencies({
+    entries: [a, b, { ...b }],
+    targets: [{ moduleId: 'mod.a', revision: '1.0.0' }],
+  });
+  assert.equal(dupIdentical.ok, true);
+  assert.deepEqual(dupIdentical.directDependents.map((d) => d.moduleId), ['mod.b']);
 
   // 3. Dependency manifestDigest mismatch
   const badRef = await makeEntry({

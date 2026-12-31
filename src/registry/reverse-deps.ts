@@ -347,11 +347,7 @@ export function resolveReverseDependencies(input: ResolveReverseDependenciesInpu
     const key = moduleCoordinateKey(entry.moduleId, entry.revision);
     const existing = entriesByKey.get(key);
     if (existing !== undefined) {
-      if (
-        existing.manifestDigest !== entry.manifestDigest ||
-        existing.integrity.digest !== entry.integrity.digest ||
-        canonicalJson(existing.dependencies) !== canonicalJson(entry.dependencies)
-      ) {
+      if (canonicalJson(existing) !== canonicalJson(entry)) {
         return makeFallbackResult({
           catalogEpoch,
           targets: [],
@@ -359,7 +355,7 @@ export function resolveReverseDependencies(input: ResolveReverseDependenciesInpu
           fallbackReasons: [
             `Conflicting duplicate catalog entry for ${formatModuleCoordinate(entry)}`,
           ],
-          catalogEntries: entriesByKey.size,
+          catalogEntries: input.entries.length,
         });
       }
       continue;
