@@ -200,3 +200,59 @@ test('packages/registry-worker/src is restricted to own src, @typicalday/owenflo
     ['packages/registry-worker/src/index.ts', 'type S = import("node:fs").Stats;'],
   ]) assert.ok(runtimeBoundaryFindings(file, source).length, `${file}: ${source}`);
 });
+
+test('src/rollout, src/dynamic, and src/adapters/dynamic-worker obey workerd-safe layer boundaries', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const discovered = runtimeBoundaryFiles(root);
+  assert.ok(discovered.includes('src/rollout/index.ts'));
+  assert.ok(discovered.includes('src/dynamic/index.ts'));
+  assert.ok(discovered.includes('src/adapters/dynamic-worker/index.ts'));
+  assert.ok(discovered.includes('src/registry/impact.ts'));
+
+  for (const file of discovered.filter((path) =>
+    path.startsWith('src/rollout/') ||
+    path.startsWith('src/dynamic/') ||
+    path.startsWith('src/adapters/dynamic-worker/'),
+  )) {
+    assert.deepEqual(runtimeBoundaryFindings(file, readFileSync(join(root, file), 'utf8')), [], file);
+  }
+
+  // Approved layer imports and structural binding .fetch in src/adapters/dynamic-worker/.
+  for (const [file, source] of [
+    ['src/rollout/controller.ts', 'import { canonicalDigest } from "../verification/index.ts";'],
+    ['src/rollout/controller.ts', 'import { capturedJsonSize } from "../recording/byte-budget.ts";'],
+    ['src/rollout/controller.ts', 'import type { RecordedJsonValue } from "../recording/types.ts";'],
+    ['src/dynamic/bundle.ts', 'import { verifyModuleManifest } from "../registry/index.ts";'],
+    ['src/dynamic/runner.ts', 'import { StepDefinition } from "../core/index.ts";'],
+    ['src/adapters/dynamic-worker/index.ts', 'import { readVerifiedModuleBundle } from "../../dynamic/index.ts";'],
+    ['src/adapters/dynamic-worker/index.ts', 'export interface E { fetch(r: Request): Promise<Response>; } export function f(e: E, r: Request) { return e.fetch(r); }'],
+  ]) assert.deepEqual(runtimeBoundaryFindings(file, source), [], `${file}: ${source}`);
+
+  // Negative controls: node:*, third-party deps, @cloudflare/workers-types, ambient globals, bare/globalThis fetch, reverse imports.
+  for (const [file, source] of [
+    ['src/rollout/controller.ts', 'import { createHash } from "node:crypto";'],
+    ['src/rollout/controller.ts', 'setTimeout(() => {}, 10);'],
+    ['src/rollout/controller.ts', 'fetch("https://example.test");'],
+    ['src/rollout/controller.ts', 'import { verifyDynamicModule } from "../dynamic/index.ts";'],
+    ['src/rollout/controller.ts', 'import { decodeModuleManifest } from "../registry/index.ts";'],
+    ['src/rollout/controller.ts', 'import { createCapture } from "../recording/capture.ts";'],
+    ['src/dynamic/bundle.ts', 'import { createHash } from "node:crypto";'],
+    ['src/dynamic/bundle.ts', 'import { createRolloutController } from "../rollout/index.ts";'],
+    ['src/dynamic/bundle.ts', 'import { createDynamicWorkerExecutor } from "../adapters/dynamic-worker/index.ts";'],
+    ['src/dynamic/bundle.ts', 'eval("1+1");'],
+    ['src/dynamic/runner.ts', 'setTimeout(() => {}, 10);'],
+    ['src/dynamic/runner.ts', 'fetch("https://example.test");'],
+    ['src/adapters/dynamic-worker/index.ts', 'import type { Fetcher } from "@cloudflare/workers-types";'],
+    ['src/adapters/dynamic-worker/index.ts', 'import { WorkerEntrypoint } from "cloudflare:workers";'],
+    ['src/adapters/dynamic-worker/index.ts', 'import { readFile } from "node:fs";'],
+    ['src/adapters/dynamic-worker/index.ts', 'fetch("https://example.test");'],
+    ['src/adapters/dynamic-worker/index.ts', 'globalThis.fetch("https://example.test");'],
+    ['src/adapters/dynamic-worker/index.ts', 'self.fetch("https://example.test");'],
+    ['src/adapters/dynamic-worker/index.ts', 'setTimeout(() => {}, 10);'],
+    ['src/adapters/dynamic-worker/index.ts', 'console.log("debug");'],
+    ['src/core/workflow.ts', 'import { createRolloutController } from "../rollout/index.ts";'],
+    ['src/core/workflow.ts', 'import { verifyDynamicModule } from "../dynamic/index.ts";'],
+    ['src/verification/index.ts', 'import { createRolloutController } from "../rollout/index.ts";'],
+    ['src/registry/index.ts', 'import { verifyDynamicModule } from "../dynamic/index.ts";'],
+  ]) assert.ok(runtimeBoundaryFindings(file, source).length, `${file}: ${source}`);
+});

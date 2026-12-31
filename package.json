@@ -70,6 +70,10 @@
       "types": "./dist/src/adapters/r2/index.d.ts",
       "default": "./dist/src/adapters/r2/index.js"
     },
+    "./adapters/dynamic-worker": {
+      "types": "./dist/src/adapters/dynamic-worker/index.d.ts",
+      "default": "./dist/src/adapters/dynamic-worker/index.js"
+    },
     "./verification": {
       "types": "./dist/src/verification/index.d.ts",
       "default": "./dist/src/verification/index.js"
@@ -77,14 +81,25 @@
     "./registry": {
       "types": "./dist/src/registry/index.d.ts",
       "default": "./dist/src/registry/index.js"
+    },
+    "./rollout": {
+      "types": "./dist/src/rollout/index.d.ts",
+      "default": "./dist/src/rollout/index.js"
+    },
+    "./dynamic": {
+      "types": "./dist/src/dynamic/index.d.ts",
+      "default": "./dist/src/dynamic/index.js"
     }
   },
   "files": [
     "dist/src/core",
     "dist/src/recording",
     "dist/src/adapters/r2",
+    "dist/src/adapters/dynamic-worker",
     "dist/src/verification",
     "dist/src/registry",
+    "dist/src/rollout",
+    "dist/src/dynamic",
     "tools/*.mjs"
   ],
   "bin": {

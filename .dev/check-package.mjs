@@ -327,34 +327,60 @@ async function qualifyStarterOnWorkerd({ manager, starterDir, workerdDir, worker
 
   const workerEntry = join(workerdDir, 'starter-entry.ts');
   writeFileSync(workerEntry, `
-import { compileWorkflow, defineArtifact, runWorkflow } from '@typicalday/owenflow';
+import { compileWorkflow, defineArtifact, defineStep, runWorkflow } from '@typicalday/owenflow';
 import { createInvocationRecorder } from '@typicalday/owenflow/recording';
 import { decodeInvocationRecord } from '@typicalday/owenflow/recording/format';
 import { r2RecordingSink } from '@typicalday/owenflow/adapters/r2';
+import {
+  createDynamicStepWorkerHandler,
+  createDynamicWorkerExecutor,
+} from '@typicalday/owenflow/adapters/dynamic-worker';
 import {
   CompositeReceiptStore,
   HttpReceiptStore,
   MemoryReceiptStore,
   R2ReceiptStore,
   VERIFICATION_RECEIPT_SCHEMA,
+  canonicalDigest,
   createVerificationIdentity,
   createVerificationReceipt,
   createWebCryptoReceiptCrypto,
   verifyVerificationReceipt,
 } from '@typicalday/owenflow/verification';
 import {
+  IMPACT_PLAN_SCHEMA,
   MODULE_MANIFEST_SCHEMA,
   RELEASE_CATALOG_ENTRY_SCHEMA,
   REVERSE_DEP_RESULT_SCHEMA,
   createModuleManifest,
   createReleaseCatalogEntryFromManifest,
+  planRegistryImpact,
   resolveReverseDependencies,
   verifyModuleManifest,
   verifyReleaseCatalogEntry,
 } from '@typicalday/owenflow/registry';
+import {
+  ROLLOUT_TELEMETRY_SCHEMA,
+  createRolloutController,
+  wrapStepWithRollout,
+} from '@typicalday/owenflow/rollout';
+import {
+  DYNAMIC_BUNDLE_SCHEMA,
+  DynamicModuleError,
+  computeDynamicBundleContentDigest,
+  createVerifiedDynamicRunner,
+  defineVerifiedDynamicStep,
+  verifyDynamicModule,
+} from '@typicalday/owenflow/dynamic';
 import starterWorker from ${JSON.stringify(join(starterDir, 'worker.ts'))};
 
 const probeArtifact = defineArtifact<{ note: string }>('probe.note', {
+  type: 'object',
+  properties: { note: { type: 'string', minLength: 1 } },
+  required: ['note'],
+  additionalProperties: false,
+});
+const probeOutArtifact = defineArtifact<{ note: string }>('probe.note.out', {
   type: 'object',
   properties: { note: { type: 'string', minLength: 1 } },
   required: ['note'],
@@ -590,6 +616,177 @@ export default {
           reverseDeps.directDependents[0]?.moduleId === 'workflow.consumer',
       });
     }
+    if (request.method === 'GET' && url.pathname === '/rollout-check') {
+      const digestA = await canonicalDigest({ b: 2, a: -0 });
+      const digestB = await canonicalDigest({ a: 0, b: 2 });
+      const telemetry: unknown[] = [];
+      const controller = createRolloutController({
+        rolloutId: 'workerd-rollout',
+        mode: 'compare',
+        sampleRate: 1,
+        candidateTimeoutMs: 250,
+        onTelemetry(event) {
+          telemetry.push(event);
+        },
+      });
+      const legacyStep = defineStep({
+        id: 'echo',
+        inputs: { note: probeArtifact },
+        outputs: { out: probeOutArtifact },
+        run: ({ inputs }) => ({ out: { note: inputs.note.note } }),
+      });
+      const wrapped = wrapStepWithRollout({
+        controller,
+        legacy: legacyStep,
+        candidate: ({ inputs }) => ({ out: { note: inputs.note.note } }),
+      });
+      const wf = compileWorkflow({
+        inputs: { note: probeArtifact },
+        outputs: { out: probeOutArtifact },
+        steps: [wrapped],
+      });
+      const run = await runWorkflow(wf, { inputs: { note: { note: 'workerd-secret-note' } } });
+      const last = telemetry[telemetry.length - 1] as { schema?: string; comparison?: string } | undefined;
+      return Response.json({
+        ok:
+          digestA === digestB &&
+          run.outputs.out.note === 'workerd-secret-note' &&
+          last?.schema === ROLLOUT_TELEMETRY_SCHEMA &&
+          last?.comparison === 'match' &&
+          !JSON.stringify(last).includes('workerd-secret-note'),
+      });
+    }
+    if (request.method === 'GET' && url.pathname === '/dynamic-check') {
+      const crypto = createWebCryptoReceiptCrypto();
+      const keyPair = await globalThis.crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+      const modules = { 'index.js': 'export default {};' };
+      const computed = await computeDynamicBundleContentDigest(modules, 'index.js', crypto);
+      const manifest = await createModuleManifest({
+        moduleId: 'workerd.dyn',
+        revision: '1.0.0',
+        kind: 'step',
+        contentDigest: computed.contentDigest,
+        files: computed.files,
+        publishedAt: '2026-12-31T00:00:00.000Z',
+        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+        crypto,
+        signing: { keyId: 'workerd-dyn-key', privateKey: keyPair.privateKey },
+      });
+      const verified = await verifyDynamicModule({
+        manifest,
+        mainModule: 'index.js',
+        modules,
+        crypto,
+        publicKey: keyPair.publicKey,
+      });
+      if (!verified.ok) return Response.json({ ok: false, code: verified.code }, { status: 500 });
+      let sawNullOutbound = false;
+      const handler = createDynamicStepWorkerHandler(({ inputs }) => ({
+        out: { note: \`dyn:\${(inputs['note'] as { note: string }).note}\` },
+      }));
+      const executor = createDynamicWorkerExecutor({
+        loader: {
+          get(_id, getCode) {
+            const code = getCode();
+            if (!(code instanceof Promise)) sawNullOutbound = code.globalOutbound === null;
+            return { getEntrypoint: () => handler };
+          },
+        },
+      });
+      const runner = createVerifiedDynamicRunner({ executor });
+      let forgedRejected = false;
+      try {
+        await runner.run({
+          bundle: { ...verified.bundle } as never,
+          stepId: 'dyn',
+          inputs: { note: { note: 'x' } },
+          signal: new AbortController().signal,
+        });
+      } catch (err) {
+        forgedRejected = err instanceof DynamicModuleError && err.code === 'UNVERIFIED_BUNDLE';
+      }
+      const step = defineVerifiedDynamicStep({
+        id: 'dyn',
+        inputs: { note: probeArtifact },
+        outputs: { out: probeOutArtifact },
+        bundle: verified.bundle,
+        runner,
+      });
+      const wf = compileWorkflow({
+        inputs: { note: probeArtifact },
+        outputs: { out: probeOutArtifact },
+        steps: [step],
+      });
+      const run = await runWorkflow(wf, { inputs: { note: { note: 'ok' } } });
+      return Response.json({
+        ok:
+          verified.bundle.schema === DYNAMIC_BUNDLE_SCHEMA &&
+          sawNullOutbound &&
+          forgedRejected &&
+          run.outputs.out.note === 'dyn:ok',
+      });
+    }
+    if (request.method === 'GET' && url.pathname === '/impact-check') {
+      const crypto = createWebCryptoReceiptCrypto();
+      const keyPair = await globalThis.crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+      const zeroDigest = \`sha256:\${'0'.repeat(64)}\` as const;
+      const identity = createVerificationIdentity({
+        subject: { kind: 'unit', suite: 'steps/base/run.test.ts', owner: 'steps/base/run.ts' },
+        files: [{ path: 'steps/base/run.ts', role: 'handler', digest: zeroDigest }],
+        runtime: { node: 'workerd', platform: 'workerd', arch: 'wasm', owenflowVersion: '0.1.0-rc.6', runnerArgs: [] },
+        policyDigest: zeroDigest,
+        toolVersion: '0.1.0-rc.6',
+      });
+      const receipt = await createVerificationReceipt({
+        identity,
+        verdict: { status: 'passed', exitCode: 0, durationMs: 2 },
+        provenance: { recordedAt: '2026-12-31T00:00:00.000Z', commit: 'a'.repeat(40), tool: 'owenflow-check', toolVersion: '0.1.0-rc.6' },
+        crypto,
+        signing: { keyId: 'workerd-impact-key', privateKey: keyPair.privateKey },
+      });
+      const store = new MemoryReceiptStore({ crypto });
+      await store.put(receipt);
+      const baseManifest = await createModuleManifest({
+        moduleId: 'impact.base',
+        revision: '1.0.0',
+        kind: 'step',
+        contentDigest: zeroDigest,
+        receiptDigests: [receipt.identityDigest],
+        publishedAt: '2026-12-31T00:00:00.000Z',
+        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+        crypto,
+      });
+      const consumerManifest = await createModuleManifest({
+        moduleId: 'impact.app',
+        revision: '1.0.0',
+        kind: 'workflow',
+        contentDigest: zeroDigest,
+        dependencies: [{ moduleId: 'impact.base', revision: '1.0.0', manifestDigest: baseManifest.integrity.digest }],
+        receiptDigests: [],
+        publishedAt: '2026-12-31T00:00:00.000Z',
+        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+        crypto,
+      });
+      const baseEntry = await createReleaseCatalogEntryFromManifest({ manifest: baseManifest, epoch: 1, crypto });
+      const consumerEntry = await createReleaseCatalogEntryFromManifest({ manifest: consumerManifest, epoch: 2, crypto });
+      const plan = await planRegistryImpact({
+        entries: [baseEntry, consumerEntry],
+        targets: [{ moduleId: 'impact.base', revision: '1.0.0' }],
+        catalogEpoch: 2,
+        receiptStore: store,
+        receiptVerifyOptions: { publicKey: keyPair.publicKey },
+      });
+      return Response.json({
+        ok:
+          plan.schema === IMPACT_PLAN_SCHEMA &&
+          plan.ok &&
+          plan.mode === 'selective' &&
+          plan.reused.length === 1 &&
+          plan.reused[0]?.moduleId === 'impact.base' &&
+          plan.toVerify.length === 1 &&
+          plan.toVerify[0]?.moduleId === 'impact.app',
+      });
+    }
     return starterWorker.fetch(request);
   },
 };
@@ -635,6 +832,18 @@ export default {
   assert.ok(
     fromInstalled.some((file) => file.endsWith('/dist/src/registry/index.js')),
     `Expected ${manager} workerd bundle to resolve registry entry from installed tarball.`,
+  );
+  assert.ok(
+    fromInstalled.some((file) => file.endsWith('/dist/src/rollout/index.js')),
+    `Expected ${manager} workerd bundle to resolve rollout entry from installed tarball.`,
+  );
+  assert.ok(
+    fromInstalled.some((file) => file.endsWith('/dist/src/dynamic/index.js')),
+    `Expected ${manager} workerd bundle to resolve dynamic entry from installed tarball.`,
+  );
+  assert.ok(
+    fromInstalled.some((file) => file.endsWith('/dist/src/adapters/dynamic-worker/index.js')),
+    `Expected ${manager} workerd bundle to resolve dynamic-worker adapter entry from installed tarball.`,
   );
   const realWorkerdDir = realpathSync(workerdDir);
   for (const file of resolvedInputs) {
@@ -748,6 +957,21 @@ export default {
     if (registryCheck.status !== 200 || registryBody.ok !== true) {
       throw new Error(\`Portable registry check failed on workerd: HTTP \${registryCheck.status} \${JSON.stringify(registryBody)}\`);
     }
+    const rolloutCheck = await APP.fetch('https://starter.test/rollout-check');
+    const rolloutBody = await rolloutCheck.json();
+    if (rolloutCheck.status !== 200 || rolloutBody.ok !== true) {
+      throw new Error(\`Portable rollout check failed on workerd: HTTP \${rolloutCheck.status} \${JSON.stringify(rolloutBody)}\`);
+    }
+    const dynamicCheck = await APP.fetch('https://starter.test/dynamic-check');
+    const dynamicBody = await dynamicCheck.json();
+    if (dynamicCheck.status !== 200 || dynamicBody.ok !== true) {
+      throw new Error(\`Portable dynamic module check failed on workerd: HTTP \${dynamicCheck.status} \${JSON.stringify(dynamicBody)}\`);
+    }
+    const impactCheck = await APP.fetch('https://starter.test/impact-check');
+    const impactBody = await impactCheck.json();
+    if (impactCheck.status !== 200 || impactBody.ok !== true) {
+      throw new Error(\`Portable registry impact check failed on workerd: HTTP \${impactCheck.status} \${JSON.stringify(impactBody)}\`);
+    }
   },
 };
 `);
@@ -819,7 +1043,7 @@ try {
       const source = file.slice('dist/'.length).replace(/\.(?:js|d\.ts)$/u, '.ts');
       assert.ok(existsSync(join(root, source)), `Packed build output has no current source: ${file}`);
     }
-    assert.match(file, /^(?:README\.md|LICENSE|package\.json|dist\/src\/(?:core|recording|adapters\/r2|verification|registry)\/.+\.(?:js|d\.ts)|tools\/(?:adapter-isolation|application-isolation|check|check-selection|declaration-isolation|npm-dependency-tree|receipt-closure|receipt-store|registry|test-isolation|policy|step-boundaries|step-dependency-report|step-scope)\.mjs)$/);
+    assert.match(file, /^(?:README\.md|LICENSE|package\.json|dist\/src\/(?:core|recording|adapters\/r2|adapters\/dynamic-worker|verification|registry|rollout|dynamic)\/.+\.(?:js|d\.ts)|tools\/(?:adapter-isolation|application-isolation|check|check-selection|declaration-isolation|npm-dependency-tree|receipt-closure|receipt-store|registry|test-isolation|policy|step-boundaries|step-dependency-report|step-scope)\.mjs)$/);
   }
   for (const target of Object.values(pkg.exports)) {
     if (typeof target === 'string') {
@@ -847,10 +1071,20 @@ try {
     assert.ok(files.has(`dist/src/verification/${module}.js`), `Missing dist/src/verification/${module}.js`);
     assert.ok(files.has(`dist/src/verification/${module}.d.ts`), `Missing dist/src/verification/${module}.d.ts`);
   }
-  for (const module of ['common', 'manifest', 'catalog', 'reverse-deps', 'index']) {
+  for (const module of ['common', 'manifest', 'catalog', 'reverse-deps', 'impact', 'index']) {
     assert.ok(files.has(`dist/src/registry/${module}.js`), `Missing dist/src/registry/${module}.js`);
     assert.ok(files.has(`dist/src/registry/${module}.d.ts`), `Missing dist/src/registry/${module}.d.ts`);
   }
+  for (const module of ['types', 'controller', 'wrap-step', 'index']) {
+    assert.ok(files.has(`dist/src/rollout/${module}.js`), `Missing dist/src/rollout/${module}.js`);
+    assert.ok(files.has(`dist/src/rollout/${module}.d.ts`), `Missing dist/src/rollout/${module}.d.ts`);
+  }
+  for (const module of ['bundle', 'runner', 'index']) {
+    assert.ok(files.has(`dist/src/dynamic/${module}.js`), `Missing dist/src/dynamic/${module}.js`);
+    assert.ok(files.has(`dist/src/dynamic/${module}.d.ts`), `Missing dist/src/dynamic/${module}.d.ts`);
+  }
+  assert.ok(files.has('dist/src/adapters/dynamic-worker/index.js'), 'Missing dist/src/adapters/dynamic-worker/index.js');
+  assert.ok(files.has('dist/src/adapters/dynamic-worker/index.d.ts'), 'Missing dist/src/adapters/dynamic-worker/index.d.ts');
 
   // Negative controls for inspector-in-runtime and registry-worker-in-runtime guards.
   assert.throws(
@@ -990,6 +1224,7 @@ import {
   R2ReceiptStore,
   VERIFICATION_IDENTITY_SCHEMA,
   VERIFICATION_RECEIPT_SCHEMA,
+  canonicalDigest,
   createVerificationIdentity,
   createVerificationReceipt,
   createWebCryptoReceiptCrypto,
@@ -998,15 +1233,25 @@ import {
 } from "@typicalday/owenflow/verification";
 import type { RemoteReceiptTrustPolicy, VerificationSuite } from "@typicalday/owenflow/verification";
 import {
+  IMPACT_PLAN_SCHEMA,
   MODULE_MANIFEST_SCHEMA,
   RELEASE_CATALOG_ENTRY_SCHEMA,
   REVERSE_DEP_RESULT_SCHEMA,
   createModuleManifest,
   createReleaseCatalogEntryFromManifest,
+  planRegistryImpact,
   resolveReverseDependencies,
   verifyModuleManifest,
 } from "@typicalday/owenflow/registry";
-import type { ModuleManifestV1, ReleaseCatalogEntryV1, ReverseDepResultV1 } from "@typicalday/owenflow/registry";
+import type { ImpactPlanV1, ModuleManifestV1, ReleaseCatalogEntryV1, ReverseDepResultV1 } from "@typicalday/owenflow/registry";
+import { createRolloutController, wrapStepWithRollout } from "@typicalday/owenflow/rollout";
+import {
+  computeDynamicBundleContentDigest,
+  createVerifiedDynamicRunner,
+  defineVerifiedDynamicStep,
+  verifyDynamicModule,
+} from "@typicalday/owenflow/dynamic";
+import { createDynamicStepWorkerHandler, createDynamicWorkerExecutor } from "@typicalday/owenflow/adapters/dynamic-worker";
 import { original, revised } from "./contract.js";
 import { revise } from "./steps/revise.js";
 
@@ -1089,6 +1334,56 @@ const reverseDeps: ReverseDepResultV1 = resolveReverseDependencies({
   targets: [{ moduleId: "quote.revise", revision: "1.0.0" }],
   catalogEpoch: 1,
 });
+const impactPlan: ImpactPlanV1 = await planRegistryImpact({
+  entries: [catalogEntry],
+  targets: [{ moduleId: "quote.revise", revision: "1.0.0" }],
+  catalogEpoch: 1,
+  receiptStore,
+  requireSignedReceipts: false,
+});
+const canonHash = await canonicalDigest({ a: 1, b: 2 });
+const rolloutController = createRolloutController({ rolloutId: "consumer-rollout", mode: "compare", sampleRate: 1 });
+const rolledStep = wrapStepWithRollout({ controller: rolloutController, legacy: step, candidate: revise });
+const dynModules = { "index.js": "export default {};" };
+const dynComputed = await computeDynamicBundleContentDigest(dynModules, "index.js", receiptCrypto);
+const dynKeyPair = await globalThis.crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+const dynManifest = await createModuleManifest({
+  moduleId: "quote.revise-dyn",
+  revision: "1.0.0",
+  kind: "step",
+  contentDigest: dynComputed.contentDigest,
+  files: dynComputed.files,
+  publishedAt: "2026-12-31T00:00:00.000Z",
+  provenance: { commit: null, tool: "owenflow-registry", toolVersion: "0.1.0-rc.6" },
+  crypto: receiptCrypto,
+  signing: { keyId: "consumer-dyn-key", privateKey: dynKeyPair.privateKey },
+});
+const dynVerified = await verifyDynamicModule({
+  manifest: dynManifest,
+  mainModule: "index.js",
+  modules: dynModules,
+  crypto: receiptCrypto,
+  publicKey: dynKeyPair.publicKey,
+});
+if (!dynVerified.ok) throw new Error("Consumer dynamic module verification failed");
+const dynHandler = createDynamicStepWorkerHandler(({ inputs }) => ({
+  revised: { text: String((inputs["original"] as { text: string }).text).trim() },
+}));
+const dynExec = createDynamicWorkerExecutor({
+  loader: { get: (_id, getCode) => { void getCode(); return { getEntrypoint: () => dynHandler }; } },
+});
+const dynRunner = createVerifiedDynamicRunner({ executor: dynExec });
+const dynStep = defineVerifiedDynamicStep({
+  id: "revise",
+  inputs: { original },
+  outputs: { revised },
+  bundle: dynVerified.bundle,
+  runner: dynRunner,
+});
+const dynWorkflow = compileWorkflow({ inputs: { original }, outputs: { revised }, steps: [dynStep] });
+const dynResult = await runWorkflow(dynWorkflow, { inputs: { original: { text: "  Owenflow  " } } });
+const rolledWorkflow = compileWorkflow({ inputs: { original }, outputs: { revised }, steps: [rolledStep] });
+const rolledResult = await runWorkflow(rolledWorkflow, { inputs: { original: { text: "  Owenflow  " } } });
 if (text !== "Owenflow" || describeWorkflow(workflow).steps.length !== 1 ||
     events.length !== 2 || events[0] !== result.trace[0] || events[1] !== result.trace[1] ||
     result.trace[0]?.inputs[0]?.artifactName !== "quote.original" ||
@@ -1102,7 +1397,13 @@ if (text !== "Owenflow" || describeWorkflow(workflow).steps.length !== 1 ||
     !verifiedManifest.ok ||
     catalogEntry.schema !== RELEASE_CATALOG_ENTRY_SCHEMA ||
     reverseDeps.schema !== REVERSE_DEP_RESULT_SCHEMA ||
-    !reverseDeps.ok) {
+    !reverseDeps.ok ||
+    impactPlan.schema !== IMPACT_PLAN_SCHEMA ||
+    !impactPlan.ok ||
+    impactPlan.reused.length !== 1 ||
+    !canonHash.startsWith("sha256:") ||
+    dynResult.outputs.revised.text !== "Owenflow" ||
+    rolledResult.outputs.revised.text !== "Owenflow") {
   throw new Error("Unexpected output from isolated Owenflow consumer");
 }
 console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: plan.selected[0]?.id }));

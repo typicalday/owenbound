@@ -36,11 +36,20 @@
       "@typicalday/owenflow/adapters/r2": [
         "./src/adapters/r2/index.ts"
       ],
+      "@typicalday/owenflow/adapters/dynamic-worker": [
+        "./src/adapters/dynamic-worker/index.ts"
+      ],
       "@typicalday/owenflow/verification": [
         "./src/verification/index.ts"
       ],
       "@typicalday/owenflow/registry": [
         "./src/registry/index.ts"
+      ],
+      "@typicalday/owenflow/rollout": [
+        "./src/rollout/index.ts"
+      ],
+      "@typicalday/owenflow/dynamic": [
+        "./src/dynamic/index.ts"
       ]
     }
   },
