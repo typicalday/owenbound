@@ -723,3 +723,43 @@ test('owenflow-registry publish enforces --verify-key, --expected-key-id, and --
   assert.equal(okData.status, 'published');
   assert.equal(okData.keyId, keyPair.keyId);
 });
+
+test('owenflow-registry publish --content-file hashes raw binary bytes including invalid UTF-8 and refuses symlinks', async (t) => {
+  const scratch = makeTempDir(t);
+  const rawBytes = Buffer.from([0xff, 0x00, 0x61]);
+  const expectedDigest = `sha256:${createHash('sha256').update(rawBytes).digest('hex')}`;
+  const corruptedUtf8Digest = `sha256:${createHash('sha256').update(rawBytes.toString('utf8'), 'utf8').digest('hex')}`;
+  assert.notEqual(expectedDigest, corruptedUtf8Digest);
+
+  const binPath = join(scratch, 'artifact.bin');
+  writeFileSync(binPath, rawBytes);
+
+  const pub = await invokeCli([
+    'publish',
+    '--module-id', 'pkg.binary',
+    '--revision', '1.0.0',
+    '--kind', 'package',
+    '--content-file', binPath,
+    '--published-at', '2026-12-31T00:00:00.000Z',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(pub.exitCode, 0, pub.stderr);
+  const payload = JSON.parse(pub.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.manifest.contentDigest, expectedDigest);
+  assert.notEqual(payload.manifest.contentDigest, corruptedUtf8Digest);
+
+  // Symlink passed to --content-file must still fail closed.
+  const linkPath = join(scratch, 'artifact-link.bin');
+  symlinkSync(binPath, linkPath);
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--module-id', 'pkg.binary',
+      '--revision', '1.0.1',
+      '--content-file', linkPath,
+      '--published-at', '2026-12-31T00:00:00.000Z',
+    ], { cwd: scratch }),
+    /symbolic link/iu,
+  );
+});

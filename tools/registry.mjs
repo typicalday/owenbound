@@ -155,7 +155,7 @@ function ensurePrivateDirectory(dirPath, { recursive = false } = {}) {
   chmodSync(dirPath, 0o700);
 }
 
-function readRegularFileNoFollow(filePath, label, { allowMissing = false } = {}) {
+function readRegularFileBytesNoFollow(filePath, label, { allowMissing = false } = {}) {
   const stat = lstatSync(filePath, { throwIfNoEntry: false });
   if (!stat) {
     if (allowMissing) return null;
@@ -182,10 +182,15 @@ function readRegularFileNoFollow(filePath, label, { allowMissing = false } = {})
     if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
       throw new ReceiptStorePathError(`${label} changed while reading: ${filePath}`);
     }
-    return readFileSync(fd, 'utf8');
+    return readFileSync(fd);
   } finally {
     closeSync(fd);
   }
+}
+
+function readRegularFileNoFollow(filePath, label, options = {}) {
+  const buf = readRegularFileBytesNoFollow(filePath, label, options);
+  return buf === null ? null : buf.toString('utf8');
 }
 
 function readJsonFileNoFollow(filePath, label) {
@@ -1024,6 +1029,13 @@ async function handlePublish(values, context) {
     attachedReceipts.push(verified.receipt);
   }
 
+  let contentDigestFromFlags = values['content-digest'];
+  if (!contentDigestFromFlags && values['content-file']) {
+    const contentPath = resolvePath(cwd, values['content-file']);
+    const rawBytes = readRegularFileBytesNoFollow(contentPath, 'Content file');
+    contentDigestFromFlags = `sha256:${createHash('sha256').update(rawBytes).digest('hex')}`;
+  }
+
   let manifest;
   if (values.manifest) {
     const raw = readJsonFileNoFollow(resolvePath(cwd, values.manifest), 'Module manifest');
@@ -1035,7 +1047,7 @@ async function handlePublish(values, context) {
       values['module-id'] ||
       values.revision ||
       values.kind ||
-      values['content-digest'] ||
+      contentDigestFromFlags ||
       values['published-at'],
     );
     if (raw && typeof raw === 'object' && 'integrity' in raw && !hasMutations) {
@@ -1060,7 +1072,7 @@ async function handlePublish(values, context) {
         moduleId: values['module-id'] ?? raw.moduleId,
         revision: values.revision ?? raw.revision,
         kind: values.kind ?? raw.kind,
-        contentDigest: values['content-digest'] ?? raw.contentDigest,
+        contentDigest: contentDigestFromFlags ?? raw.contentDigest,
         dependencies: mergedDeps,
         receiptDigests: mergedReceiptDigests,
         ...(raw.files !== undefined ? { files: raw.files } : {}),
@@ -1075,12 +1087,6 @@ async function handlePublish(values, context) {
       });
     }
   } else {
-    let contentDigest = values['content-digest'];
-    if (!contentDigest && values['content-file']) {
-      const contentPath = resolvePath(cwd, values['content-file']);
-      const bytes = readRegularFileNoFollow(contentPath, 'Content file');
-      contentDigest = `sha256:${createHash('sha256').update(bytes, 'utf8').digest('hex')}`;
-    }
     const receiptDigests = [
       ...new Set([
         ...(values['receipt-digest'] ?? []),
@@ -1091,7 +1097,7 @@ async function handlePublish(values, context) {
       moduleId: values['module-id'],
       revision: values.revision,
       kind: values.kind ?? 'step',
-      contentDigest,
+      contentDigest: contentDigestFromFlags,
       dependencies: (values.dep ?? []).map(parseDependencyFlag),
       receiptDigests,
       publishedAt: values['published-at'] ?? new Date().toISOString(),
