@@ -47,6 +47,20 @@ function permits(file, specifier, typeOnly) {
     return (specifier.startsWith('./') || specifier.startsWith('../')) &&
       (target.startsWith('src/verification/') || target.startsWith('src/core/'));
   }
+  if (file.startsWith('src/registry/')) {
+    return (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      (target.startsWith('src/registry/') || target.startsWith('src/verification/') || target.startsWith('src/core/'));
+  }
+  if (file.startsWith('packages/registry-worker/src/')) {
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      return target.startsWith('packages/registry-worker/src/');
+    }
+    return [
+      '@typicalday/owenflow/registry',
+      '@typicalday/owenflow/verification',
+      'cloudflare:workers',
+    ].includes(target);
+  }
   if (file.startsWith('packages/inspect/filesystem/')) {
     return target.startsWith('packages/inspect/filesystem/') ||
       ['node:fs', 'node:fs/promises', 'node:crypto', 'node:path', '@typicalday/owenflow/recording/format'].includes(target) ||
@@ -109,8 +123,15 @@ export function runtimeBoundaryFindings(file, text) {
 }
 
 export function runtimeBoundaryFiles(root) {
-  return globSync(['src/core/**/*.ts', 'src/recording/**/*.ts', 'src/adapters/**/*.ts',
-    'src/verification/**/*.ts', 'packages/inspect/**/*.{mjs,mts}'], { cwd: root, exclude: ['packages/inspect/test/**'] });
+  return globSync([
+    'src/core/**/*.ts',
+    'src/recording/**/*.ts',
+    'src/adapters/**/*.ts',
+    'src/verification/**/*.ts',
+    'src/registry/**/*.ts',
+    'packages/inspect/**/*.{mjs,mts}',
+    'packages/registry-worker/src/**/*.{ts,mts,js,mjs}',
+  ], { cwd: root, exclude: ['packages/inspect/test/**'] });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

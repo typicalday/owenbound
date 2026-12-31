@@ -8,8 +8,9 @@ Owenflow separates **what a workflow decides** from **how a transport invokes it
 
 1. **Core runtime (`@typicalday/owenflow`)** compiles an explicit DAG of named artifact roles and typed steps, validates and freezes JSON snapshots at every boundary, schedules ready steps in memory, propagates cooperative cancellation, and emits provenance traces.
 2. **Portable recording (`@typicalday/owenflow/recording`)** projects engine lifecycle events into a versioned `schemaVersion: 1` invocation document with metadata-by-default capture, explicit allowlists, byte/depth budgets, and create-only storage sinks (`@typicalday/owenflow/adapters/r2` or custom `RecordingSink` implementations).
-3. **Static policy and verification tooling (`owenflow-policy`, `owenflow-check`)** enforces pure-handler source boundaries, checks delegated step edit scopes against an approved Git baseline, and computes selective or full verification plans (human-readable or machine-readable `owenflow.verification-plan.v1`).
-4. **Optional local inspector (`@typicalday/owenflow-inspect`)** provides a Node filesystem sink and a single-user, read-only local browser viewer for v1 invocation records while remaining strictly excluded from the core runtime package.
+3. **Static policy, verification, and registry tooling (`owenflow-policy`, `owenflow-check`, `owenflow-registry`)** enforces pure-handler source boundaries, checks delegated step edit scopes against an approved Git baseline, computes selective or full verification plans (human-readable or machine-readable `owenflow.verification-plan.v1`), and publishes, verifies, queries, and reuses signed module manifests and verification receipts.
+4. **Split-plane module registry (`@typicalday/owenflow/registry` and optional `packages/registry-worker/`)** pairs portable RFC 8785 + SHA-256 + Ed25519 manifest schemas and a deterministic, cycle-safe, fail-closed reverse-dependency resolver in the core package with a private, self-contained, repository-only Cloudflare Worker + R2 + SQLite `RegistryCatalogDO` reference package.
+5. **Optional local inspector (`@typicalday/owenflow-inspect`)** provides a Node filesystem sink and a single-user, read-only local browser viewer for v1 invocation records while remaining strictly excluded from the core runtime package.
 
 ```mermaid
 flowchart TB
@@ -25,13 +26,19 @@ flowchart TB
         Engine["Engine (src/core/) — compileWorkflow, runWorkflow, traces"]
         Recorder["Portable Recorder (src/recording/) — schemaVersion 1, decoder"]
         R2["R2 Sink (src/adapters/r2/) — create-only persistence"]
-        VerifyLib["Verification Planner (src/verification/) — planVerification, RFC 8785 JCS"]
+        VerifyLib["Verification Planner & Receipts (src/verification/) — planVerification, RFC 8785, Ed25519, Stores"]
+        RegistryLib["Module Registry Core (src/registry/) — Manifests, Signing, Reverse-Dep Resolver"]
         Schema["@cfworker/json-schema (sole runtime dependency)"]
     end
 
     subgraph Tooling["Bundled Node CLIs (tools/*.mjs) — Trusted Verification Env"]
         PolicyCLI["owenflow-policy — application lint & Git scope guard"]
         CheckCLI["owenflow-check — selective/full verification & plan v1"]
+        RegistryCLI["owenflow-registry — manifest publish/verify/query & receipt reuse"]
+    end
+
+    subgraph RegistryService["Repository-Only Package (packages/registry-worker/) — Cloudflare workerd Only"]
+        RegistryWorker["Registry Worker — Dual Receipt Routes, R2 Manifests, SQLite RegistryCatalogDO"]
     end
 
     subgraph Inspector["Optional Workspace (@typicalday/owenflow-inspect) — Node Local Only"]
@@ -49,9 +56,15 @@ flowchart TB
     Recorder --> Engine
     R2 --> Recorder
     VerifyLib --> Engine
+    RegistryLib --> VerifyLib
+    RegistryLib --> Engine
     PolicyCLI -. "reads baseline & lints" .-> Inventory
     PolicyCLI -. "checks static AST" .-> App
     CheckCLI --> PolicyCLI
+    RegistryCLI --> RegistryLib
+    RegistryCLI --> VerifyLib
+    RegistryWorker --> RegistryLib
+    RegistryWorker --> VerifyLib
     FSSink --> Recorder
     LocalUI --> FSSink
 ```
@@ -65,8 +78,10 @@ Layer boundaries are mechanically enforced by static import checks (`npm run lin
 | Core engine | `@typicalday/owenflow`, `/artifact`, `/step-api` (`src/core/`) | Node.js, `workerd` | Graph admission, Draft 2020-12 schema validation, frozen JSON snapshots, scheduling, cancellation, traces | Single runtime dependency (`@cfworker/json-schema`); zero Node built-ins; no `fetch`, `process`, `console`, or timers |
 | Portable recording | `@typicalday/owenflow/recording`, `/recording/format`, `/recording/invocation-record.schema.json` (`src/recording/`) | Node.js, `workerd` | Event capture, field allowlist projection, byte/nesting budgets, strict v1 decoding | Consumes core hooks and JSON Schema validator only; zero transport or filesystem I/O |
 | R2 storage adapter | `@typicalday/owenflow/adapters/r2` (`src/adapters/r2/`) | `workerd` (or R2-compatible binding) | Create-only `runs/<invocationId>.json` persistence via conditional put | Depends only on recording format/types; no core internals |
-| Verification library | `@typicalday/owenflow/verification` (`src/verification/`) | Node.js, `workerd` | Programmatic `planVerification` and RFC 8785 canonical JSON (`canonicalJson`) | Pure computation over `WorkflowDescription` and suite declarations |
-| Static policy & check CLIs | `owenflow-policy`, `owenflow-check` (`tools/*.mjs`) | Node.js (trusted verification env) | AST isolation lint, delegated Git edit-scope guard, selective/full test planning, advisory npm dependency reporting | Never imported by runtime; requires TypeScript only in the trusted verification installation; allowlisted in package verification |
+| Verification library | `@typicalday/owenflow/verification` (`src/verification/`) | Node.js, `workerd` | Programmatic `planVerification`, RFC 8785 canonical JSON (`canonicalJson`), and content-addressed verification receipts & stores | Pure computation and portable stores (`fetch` allowlisted solely to `http-store.ts`); zero Node built-ins |
+| Module registry library | `@typicalday/owenflow/registry` (`src/registry/`) | Node.js, `workerd` | `ModuleManifestV1`, `ReleaseCatalogEntryV1`, `ReverseDepResultV1`, RFC 8785 + SHA-256 + Ed25519 signing/verification, and deterministic cycle-safe fail-closed reverse-dep resolver | Imports only `src/{registry,verification,core}`; zero Node built-ins, `fetch`, `process`, `console`, or timers |
+| Static policy, check, & registry CLIs | `owenflow-policy`, `owenflow-check`, `owenflow-registry` (`tools/*.mjs`) | Node.js (trusted verification env) | AST isolation lint, delegated Git edit-scope guard, selective/full test planning, advisory npm dependency reporting, and signed registry/receipt CLI workflows | Never imported by runtime; requires TypeScript only in the trusted verification installation; allowlisted in package verification |
+| Optional registry worker | `packages/registry-worker/` | Cloudflare `workerd` (R2 + SQLite DO) | Reference split-plane registry service with dual receipt routes (`/v1/:aa/:hex.json`, `/v1/receipts/:hex`), immutable R2 manifests, SQLite `RegistryCatalogDO` CAS epoch, and `409` conflict handling | Private, self-contained repository-only package (not in root npm `workspaces`), strictly excluded from `@typicalday/owenflow` tarball, `files`, `exports`, and `bin`; verified by boundary lint, offline Wrangler dry-run, and local `workerd` tests |
 | Optional local inspector | `@typicalday/owenflow-inspect`, `/filesystem` (`packages/inspect/`) | Node.js (single-user local) | Create-only local JSON files and read-only HTTP/browser viewer | Strictly excluded from `@typicalday/owenflow` tarball, `exports`, and `bin`; negative-controlled in package checks |
 
 ## Runtime execution model
@@ -137,6 +152,8 @@ See [ADR-0001: v0 Runtime, Package Manager, and Workspace Support Matrix](./adr-
 | [Design Principles](./design-principles.md) | Core invariants, pure-handler isolation rules, verification-plan v1 contract, workspace scope model, and negative controls |
 | [v0 Scope and Roadmap](./v0-scope-and-roadmap.md) | What is in scope for v0, explicit non-goals, qualification gates, and post-v0 direction |
 | [ADR-0001: v0 Support Matrix](./adr-0001-v0-support-matrix.md) | Formal support matrix and decision record for Node.js, `workerd`, `npm`, `pnpm`, standalone vs. `--app` modes, and packaging |
+| [Verification Receipts](./verification-receipts.md) | Content-addressed verification identities, RFC 8785 + Ed25519 receipts, local/remote/composite stores, and negative controls |
+| [Module Registry](./module-registry.md) | Split-plane module registry design, `src/registry/` schemas & signing, reverse-dep resolver, `owenflow-registry` CLI, Cloudflare Worker/R2/SQLite `RegistryCatalogDO`, boundaries, and verification |
 | [Engineering Charter](../charter.md) | Ownership rules, step authoring/review guidance, and repository filing rules |
 | [Execution Model](../execution-model.md) | Runtime graph compilation, validation profile, cancellation, traces, and programmatic verification planner |
 | [Recording](../recording.md) | `schemaVersion: 1` capture policy, storage adapters, and verification ownership |

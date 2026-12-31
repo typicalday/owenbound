@@ -38,6 +38,9 @@
       ],
       "@typicalday/owenflow/verification": [
         "./src/verification/index.ts"
+      ],
+      "@typicalday/owenflow/registry": [
+        "./src/registry/index.ts"
       ]
     }
   },

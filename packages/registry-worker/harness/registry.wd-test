@@ -1,0 +1,24 @@
+using Workerd = import "/workerd/workerd.capnp";
+
+const tests :Workerd.Config = (services = [
+  (name = "internet", network = (allow = [])),
+  (name = "do-storage", disk = (path = "do-storage", writable = true)),
+  (name = "application", worker = (
+    compatibilityDate = "2025-06-17",
+    modules = [(name = "worker", esModule = embed "app.mjs")],
+    durableObjectNamespaces = [
+      (className = "RegistryCatalogDO", uniqueKey = "owenflow-registry-catalog", enableSql = true),
+    ],
+    durableObjectStorage = (localDisk = "do-storage"),
+    bindings = [
+      (name = "REGISTRY_CATALOG", durableObjectNamespace = "RegistryCatalogDO"),
+    ],
+  )),
+  (name = "integration", worker = (
+    compatibilityDate = "2025-06-17",
+    modules = [(name = "probe", esModule = embed "probe.mjs")],
+    bindings = [
+      (name = "APP", service = "application"),
+    ],
+  )),
+]);

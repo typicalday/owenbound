@@ -1,0 +1,28 @@
+name = "owenflow-registry-worker"
+main = "src/index.ts"
+compatibility_date = "2025-06-17"
+workers_dev = false
+
+[vars]
+RECEIPT_KEY_PREFIX = ""
+MAX_BODY_BYTES = "1048576"
+CATALOG_OBJECT_NAME = "default"
+# Configure trusted signing keys via Cloudflare secret:
+#   TRUSTED_PUBLIC_KEYS_JSON = '{"ed25519:...":"-----BEGIN PUBLIC KEY-----..."}'
+# Optional bearer token for PUT write routes:
+#   WRITE_AUTH_TOKEN = "<secret-token>"
+# Explicit dev-only opt-ins (omit or leave unset in production; fail closed by default):
+#   ALLOW_UNSIGNED_RECEIPTS = "false"
+#   ALLOW_UNSIGNED_MANIFESTS = "false"
+
+[[r2_buckets]]
+binding = "REGISTRY_BUCKET"
+bucket_name = "owenflow-registry"
+
+[[durable_objects.bindings]]
+name = "REGISTRY_CATALOG"
+class_name = "RegistryCatalogDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RegistryCatalogDO"]
