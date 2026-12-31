@@ -80,6 +80,12 @@ try {
     }
   }
 } catch (error) {
-  if (error.status === undefined) console.error(error.message);
-  process.exitCode = error.status || 1;
+  const isSubprocessExit =
+    error?.name !== 'ReceiptTransportError' &&
+    typeof error?.status === 'number' &&
+    Number.isInteger(error.status) &&
+    error.status >= 1 &&
+    error.status <= 255;
+  if (!isSubprocessExit) console.error(error?.message ?? String(error));
+  process.exitCode = isSubprocessExit ? error.status : 1;
 }

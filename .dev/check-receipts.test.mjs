@@ -733,3 +733,42 @@ test('remote receipt CLI negative controls: mandatory trust policy, auth hygiene
   }
   assert.equal(existsSync(join(freshLocal, 'v1')), false, 'Tampered remote receipt must not backfill local store');
 });
+
+test('owenflow-check prints diagnostic stderr and exits 1 (not HTTP status mod 256) when remote receipt write returns HTTP 404', async (t) => {
+  const fx = starterFixture(t);
+  const server = createServer((req, res) => {
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Not found' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(resolve);
+  }));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [
+        checkCli,
+        '--full',
+        '--base', fx.base,
+        '--remote-receipt-store', baseUrl,
+        '--use-receipts',
+        '--write-receipts',
+        '--allow-unsigned-remote',
+      ],
+      { cwd: fx.root, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+  assert.equal(result.status, 1, `expected exit code 1 (not 404 % 256 = 148), got ${result.status}`);
+  assert.match(result.stderr, /HTTP 404/u, `expected HTTP 404 diagnostic on stderr, got: ${result.stderr}`);
+});
