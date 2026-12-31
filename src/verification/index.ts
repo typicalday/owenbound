@@ -6,6 +6,7 @@ export { canonicalJson } from './canonical-json.ts';
 export {
   VERIFICATION_IDENTITY_SCHEMA,
   assertSha256Digest,
+  canonicalDigest,
   canonicalizeVerificationIdentity,
   computeIdentityDigest,
   createVerificationIdentity,

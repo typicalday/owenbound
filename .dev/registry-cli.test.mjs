@@ -25,6 +25,7 @@ import {
   verifyVerificationReceipt,
 } from '../tools/receipt-store.mjs';
 import {
+  IMPACT_PLAN_SCHEMA,
   MODULE_MANIFEST_SCHEMA,
   REGISTRY_REUSE_SCHEMA,
   REVERSE_DEP_RESULT_SCHEMA,
@@ -560,6 +561,25 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   assert.equal(reuseJson.storeKind, 'composite');
   assert.ok(!reuse.stdout.includes(secretToken));
   assert.ok(observedAuthHeaders >= 6);
+
+  // Remote impact combines reverse-deps with remote signed receipt reuse without leaking auth secret.
+  const remoteImpact = await invokeCli([
+    'impact',
+    '--registry-url', baseUrl,
+    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--module-id', 'pkg.core',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--json',
+  ], { cwd: scratch, env });
+  assert.equal(remoteImpact.exitCode, 0, remoteImpact.stderr);
+  assert.ok(!remoteImpact.stdout.includes(secretToken));
+  assert.ok(!remoteImpact.stderr.includes(secretToken));
+  const remoteImpactJson = JSON.parse(remoteImpact.stdout);
+  assert.equal(remoteImpactJson.schema, IMPACT_PLAN_SCHEMA);
+  assert.equal(remoteImpactJson.ok, true);
+  assert.deepEqual(remoteImpactJson.reused.map((c) => c.moduleId), ['pkg.core']);
+  assert.deepEqual(remoteImpactJson.toVerify.map((c) => c.moduleId), ['pkg.app']);
 });
 
 test('owenflow-registry rejects symlinks, non-HTTPS remote URLs, and runs cleanly as a subprocess', async (t) => {
@@ -780,4 +800,112 @@ test('owenflow-registry publish --content-file hashes raw binary bytes including
     ], { cwd: scratch }),
     /symbolic link/iu,
   );
+});
+
+test('owenflow-registry impact combines reverse-dep obligations with signed receipt reuse and fail-closed fallback (local + remote)', async (t) => {
+  const scratch = makeTempDir(t);
+  const registryDir = join(scratch, 'impact-registry');
+  const keyPair = generateEd25519KeyPair();
+  const privKeyPath = join(scratch, 'sign.pem');
+  const pubKeyPath = join(scratch, 'verify.pem');
+  writeFileSync(privKeyPath, keyPair.privateKeyPem, { mode: 0o600 });
+  writeFileSync(pubKeyPath, keyPair.publicKeyPem, { mode: 0o600 });
+
+  const baseReceipt = await createSampleSignedReceipt(keyPair, 'impact-base');
+  const baseReceiptPath = join(scratch, 'base-receipt.json');
+  writeFileSync(baseReceiptPath, `${canonicalJson(baseReceipt)}\n`);
+
+  const midReceipt = await createSampleSignedReceipt(keyPair, 'impact-mid');
+  const midReceiptPath = join(scratch, 'mid-receipt.json');
+  writeFileSync(midReceiptPath, `${canonicalJson(midReceipt)}\n`);
+
+  // Publish base (with signed receipt), mid (with signed receipt), and leaf (no receipt).
+  const pubBase = await invokeCli([
+    'publish',
+    '--registry-dir', registryDir,
+    '--module-id', 'impact.base',
+    '--revision', '1.0.0',
+    '--content-digest', sha256Digest('impact-base'),
+    '--published-at', '2026-12-31T00:00:00.000Z',
+    '--sign-key', privKeyPath,
+    '--receipt', baseReceiptPath,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(pubBase.exitCode, 0, pubBase.stderr);
+  const baseDigest = JSON.parse(pubBase.stdout).manifestDigest;
+
+  const pubMid = await invokeCli([
+    'publish',
+    '--registry-dir', registryDir,
+    '--module-id', 'impact.mid',
+    '--revision', '1.0.0',
+    '--content-digest', sha256Digest('impact-mid'),
+    '--dep', `impact.base@1.0.0=${baseDigest}`,
+    '--published-at', '2026-12-31T00:01:00.000Z',
+    '--sign-key', privKeyPath,
+    '--receipt', midReceiptPath,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(pubMid.exitCode, 0, pubMid.stderr);
+  const midDigest = JSON.parse(pubMid.stdout).manifestDigest;
+
+  const pubLeaf = await invokeCli([
+    'publish',
+    '--registry-dir', registryDir,
+    '--module-id', 'impact.leaf',
+    '--revision', '1.0.0',
+    '--kind', 'workflow',
+    '--content-digest', sha256Digest('impact-leaf'),
+    '--dep', `impact.mid@1.0.0=${midDigest}`,
+    '--published-at', '2026-12-31T00:02:00.000Z',
+    '--sign-key', privKeyPath,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(pubLeaf.exitCode, 0, pubLeaf.stderr);
+
+  // 1. Local impact with --verify-key reuses base & mid, verifies leaf.
+  const impactOk = await invokeCli([
+    'impact',
+    '--registry-dir', registryDir,
+    '--module-id', 'impact.base',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(impactOk.exitCode, 0, impactOk.stderr);
+  const plan = JSON.parse(impactOk.stdout);
+  assert.equal(plan.schema, IMPACT_PLAN_SCHEMA);
+  assert.equal(plan.mode, 'selective');
+  assert.equal(plan.ok, true);
+  assert.equal(plan.fallbackToFull, false);
+  assert.deepEqual(plan.reused.map((c) => c.moduleId), ['impact.base', 'impact.mid']);
+  assert.deepEqual(plan.toVerify.map((c) => c.moduleId), ['impact.leaf']);
+
+  // 2. Without --verify-key, signed receipts are NOT trusted -> all 3 must be verified (fail closed).
+  const impactNoKey = await invokeCli([
+    'impact',
+    '--registry-dir', registryDir,
+    '--target', 'impact.base@1.0.0',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(impactNoKey.exitCode, 0, impactNoKey.stderr);
+  const noKeyPlan = JSON.parse(impactNoKey.stdout);
+  assert.equal(noKeyPlan.reused.length, 0);
+  assert.equal(noKeyPlan.toVerify.length, 3);
+
+  // 3. Unknown target triggers fail-closed fallback (exit 1, mode='full', fallbackToFull=true).
+  const impactMissing = await invokeCli([
+    'impact',
+    '--registry-dir', registryDir,
+    '--module-id', 'impact.does-not-exist',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(impactMissing.exitCode, 1);
+  const missingPlan = JSON.parse(impactMissing.stdout);
+  assert.equal(missingPlan.schema, IMPACT_PLAN_SCHEMA);
+  assert.equal(missingPlan.mode, 'full');
+  assert.equal(missingPlan.fallbackToFull, true);
+  assert.equal(missingPlan.failureCode, 'target-not-found');
 });

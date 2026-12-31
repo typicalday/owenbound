@@ -43,6 +43,16 @@ function permits(file, specifier, typeOnly) {
     return target.startsWith('src/adapters/r2/') || target === 'src/recording/format.ts' ||
       typeOnly && target === 'src/recording/types.ts';
   }
+  if (file.startsWith('src/adapters/dynamic-worker/')) {
+    return (specifier.startsWith('./') || specifier.startsWith('../')) && (
+      target.startsWith('src/adapters/dynamic-worker/') ||
+      target.startsWith('src/dynamic/') ||
+      target.startsWith('src/core/') ||
+      target.startsWith('src/verification/') ||
+      target === 'src/recording/byte-budget.ts' ||
+      typeOnly && target === 'src/recording/types.ts'
+    );
+  }
   if (file.startsWith('src/verification/')) {
     return (specifier.startsWith('./') || specifier.startsWith('../')) &&
       (target.startsWith('src/verification/') || target.startsWith('src/core/'));
@@ -50,6 +60,25 @@ function permits(file, specifier, typeOnly) {
   if (file.startsWith('src/registry/')) {
     return (specifier.startsWith('./') || specifier.startsWith('../')) &&
       (target.startsWith('src/registry/') || target.startsWith('src/verification/') || target.startsWith('src/core/'));
+  }
+  if (file.startsWith('src/rollout/')) {
+    return (specifier.startsWith('./') || specifier.startsWith('../')) && (
+      target.startsWith('src/rollout/') ||
+      target.startsWith('src/core/') ||
+      target.startsWith('src/verification/') ||
+      target === 'src/recording/byte-budget.ts' ||
+      typeOnly && target === 'src/recording/types.ts'
+    );
+  }
+  if (file.startsWith('src/dynamic/')) {
+    return (specifier.startsWith('./') || specifier.startsWith('../')) && (
+      target.startsWith('src/dynamic/') ||
+      target.startsWith('src/core/') ||
+      target.startsWith('src/verification/') ||
+      target.startsWith('src/registry/') ||
+      target === 'src/recording/byte-budget.ts' ||
+      typeOnly && target === 'src/recording/types.ts'
+    );
   }
   if (file.startsWith('packages/registry-worker/src/')) {
     if (specifier.startsWith('./') || specifier.startsWith('../')) {
@@ -74,6 +103,20 @@ function permits(file, specifier, typeOnly) {
   ].includes(target);
   if (file.startsWith('packages/inspect/ui/')) {
     return ['packages/inspect/ui/dom.mjs', 'packages/inspect/ui/graph.mjs', 'packages/inspect/ui/record.mjs'].includes(target);
+  }
+  return false;
+}
+
+const GLOBAL_FETCH_HOSTS = new Set(['globalThis', 'self', 'window']);
+
+function isStructuralBindingMethod(node) {
+  const { parent } = node;
+  if (!parent) return false;
+  if ((ts.isMethodSignature(parent) || ts.isPropertySignature(parent) || ts.isMethodDeclaration(parent)) && parent.name === node) {
+    return true;
+  }
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
+    return !(ts.isIdentifier(parent.expression) && GLOBAL_FETCH_HOSTS.has(parent.expression.text));
   }
   return false;
 }
@@ -113,7 +156,8 @@ export function runtimeBoundaryFindings(file, text) {
       reject(node, 'Render recorded values as text.');
     } else if (file.startsWith('src/') && ts.isIdentifier(node) &&
         ['fetch', 'XMLHttpRequest', 'WebSocket', 'process', 'console', 'setTimeout', 'setInterval'].includes(node.text) &&
-        !(file === 'src/verification/http-store.ts' && node.text === 'fetch')) {
+        !(file === 'src/verification/http-store.ts' && node.text === 'fetch') &&
+        !(file.startsWith('src/adapters/dynamic-worker/') && node.text === 'fetch' && isStructuralBindingMethod(node))) {
       reject(node, 'Keep transport, logging, and background tasks in the host.');
     }
     ts.forEachChild(node, visit);
@@ -129,6 +173,8 @@ export function runtimeBoundaryFiles(root) {
     'src/adapters/**/*.ts',
     'src/verification/**/*.ts',
     'src/registry/**/*.ts',
+    'src/rollout/**/*.ts',
+    'src/dynamic/**/*.ts',
     'packages/inspect/**/*.{mjs,mts}',
     'packages/registry-worker/src/**/*.{ts,mts,js,mjs}',
   ], { cwd: root, exclude: ['packages/inspect/test/**'] });

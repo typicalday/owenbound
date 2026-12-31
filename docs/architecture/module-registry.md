@@ -11,59 +11,59 @@ The registry is split into three explicit layers spanning two storage planes:
 1. **Immutable Content Plane (R2 object storage):** Holds content-addressed, Ed25519-signed verification receipts (`v1/<aa>/<hex>.json`) and immutable `ModuleManifestV1` documents. Every write is create-only (`If-None-Match: *`) after full cryptographic verification; once persisted, objects are never overwritten or mutated in place.
 2. **Transactional Metadata Plane (SQLite Durable Object — `RegistryCatalogDO`):** Serializes catalog state transitions inside SQLite transactions. Owns the monotonic catalog `epoch` counter (guarded by compare-and-swap), `manifests` release metadata (`ReleaseCatalogEntryV1`), and the materialized `reverse_edges` graph used for consistent reverse-dependency queries.
 3. **Portable Pure Core & Control Plane (`src/registry/`, `tools/registry.mjs`, `packages/registry-worker/`):**
-   - `@typicalday/owenflow/registry` (`src/registry/`) defines versioned schemas, RFC 8785 + SHA-256 + Ed25519 signing/verification, and the deterministic reverse-dependency resolver—running identically in Node.js and Cloudflare `workerd`.
-   - `owenflow-registry` (`tools/registry.mjs`) provides the trusted Node.js CLI for `publish`, `verify`, `query`, and `reuse` workflows by reusing `tools/receipt-store.mjs`.
+   - `@typicalday/owenflow/registry` (`src/registry/`) defines versioned schemas, RFC 8785 + SHA-256 + Ed25519 signing/verification, the deterministic reverse-dependency resolver, and the registry impact planner (`src/registry/impact.ts` -> `planRegistryImpact` emitting `owenflow.impact-plan.v1`)—running identically in Node.js and Cloudflare `workerd`.
+   - `owenflow-registry` (`tools/registry.mjs`) provides the trusted Node.js CLI for `publish`, `verify`, `query`, `reuse`, and `impact` workflows by reusing `tools/receipt-store.mjs`.
    - `packages/registry-worker/` is a private, self-contained, repository-only Cloudflare Worker reference package (outside root npm `workspaces`) wiring R2, `R2ReceiptStore`, and SQLite `RegistryCatalogDO` behind HTTP routes.
 
 ```mermaid
 flowchart TB
-    subgraph Clients["Trusted Consumers & CI"]
-        RegCLI["owenflow-registry CLI (tools/registry.mjs)"]
-        CheckCLI["owenflow-check & HttpReceiptStore (Phase D.2)"]
-        LocalStore["tools/receipt-store.mjs (node:crypto, key loading, store wiring)"]
+  subgraph Clients["Trusted Consumers & CI"]
+    RegCLI["owenflow-registry CLI (tools/registry.mjs)"]
+    CheckCLI["owenflow-check & HttpReceiptStore (Phase D.2)"]
+    LocalStore["tools/receipt-store.mjs (node:crypto, key loading, store wiring)"]
+  end
+
+  subgraph Core["Portable Pure Core (@typicalday/owenflow) — Node & workerd"]
+    RegistryLib["@typicalday/owenflow/registry (src/registry/) — Schemas, Signing, Reverse-Dep Resolver, planRegistryImpact"]
+    VerifyLib["@typicalday/owenflow/verification (src/verification/) — RFC 8785, canonicalDigest, SHA-256, Ed25519, Stores"]
+    CoreLib["@typicalday/owenflow (src/core/) — Core types & invariants"]
+  end
+
+  subgraph Service["Optional Reference Service (packages/registry-worker/) — Cloudflare workerd"]
+    Worker["Registry Worker — Dual Receipt Routes, Manifest Ingress, Auth & Trust Policy"]
+    subgraph ContentPlane["Immutable Content Plane (Cloudflare R2)"]
+      R2Receipts["R2ReceiptStore (v1/:aa/:hex.json, create-only)"]
+      R2Manifests["Immutable Manifests (content-addressed, create-only)"]
     end
-
-    subgraph Core["Portable Pure Core (@typicalday/owenflow) — Node & workerd"]
-        RegistryLib["@typicalday/owenflow/registry (src/registry/) — Schemas, Signing, Reverse-Dep Resolver"]
-        VerifyLib["@typicalday/owenflow/verification (src/verification/) — RFC 8785, SHA-256, Ed25519, R2ReceiptStore, HttpReceiptStore"]
-        CoreLib["@typicalday/owenflow (src/core/) — Core types & invariants"]
+    subgraph MetadataPlane["Transactional Metadata Plane (SQLite Durable Object)"]
+      CatalogDO["RegistryCatalogDO — CAS epoch, manifests, reverse_edges"]
     end
+  end
 
-    subgraph Service["Optional Reference Service (packages/registry-worker/) — Cloudflare workerd"]
-        Worker["Registry Worker — Dual Receipt Routes, Manifest Ingress, Auth & Trust Policy"]
-        subgraph ContentPlane["Immutable Content Plane (Cloudflare R2)"]
-            R2Receipts["R2ReceiptStore (v1/:aa/:hex.json, create-only)"]
-            R2Manifests["Immutable Manifests (content-addressed, create-only)"]
-        end
-        subgraph MetadataPlane["Transactional Metadata Plane (SQLite Durable Object)"]
-            CatalogDO["RegistryCatalogDO — CAS epoch, manifests, reverse_edges"]
-        end
-    end
+  RegCLI --> LocalStore
+  RegCLI --> RegistryLib
+  CheckCLI --> VerifyLib
+  LocalStore --> VerifyLib
+  RegistryLib --> VerifyLib
+  RegistryLib --> CoreLib
 
-    RegCLI --> LocalStore
-    RegCLI --> RegistryLib
-    CheckCLI --> VerifyLib
-    LocalStore --> VerifyLib
-    RegistryLib --> VerifyLib
-    RegistryLib --> CoreLib
+  RegCLI -. "publish / verify / query / reuse / impact" .-> Worker
+  CheckCLI -. "/v1/:aa/:hex.json" .-> Worker
 
-    RegCLI -. "publish / verify / query / reuse" .-> Worker
-    CheckCLI -. "/v1/:aa/:hex.json" .-> Worker
-
-    Worker --> RegistryLib
-    Worker --> VerifyLib
-    Worker --> R2Receipts
-    Worker --> R2Manifests
-    Worker --> CatalogDO
+  Worker --> RegistryLib
+  Worker --> VerifyLib
+  Worker --> R2Receipts
+  Worker --> R2Manifests
+  Worker --> CatalogDO
 ```
 
 ### Layer responsibilities
 
 | Layer | Location / Export | Runtime Target | Responsibility |
 | --- | --- | --- | --- |
-| Portable registry library | `@typicalday/owenflow/registry` (`src/registry/`) | Node.js, `workerd` | `ModuleManifestV1`, `ReleaseCatalogEntryV1`, and `ReverseDepResultV1` validation/canonicalization; domain-separated Ed25519 signing/verification reusing `src/verification/`; deterministic, cycle-safe, fail-closed reverse-dependency resolver. |
-| Verification primitives | `@typicalday/owenflow/verification` (`src/verification/`) | Node.js, `workerd` | RFC 8785 `canonicalJson`, `sha256:<64-hex>` digesting, `ReceiptCrypto` (WebCrypto / injected crypto), Ed25519 base64url helpers, `RemoteReceiptTrustPolicy`, `HttpReceiptStore`, and structural `R2ReceiptStore`. |
-| Registry CLI | `owenflow-registry` (`tools/registry.mjs`) | Node.js (trusted env) | Operator/CI commands for `publish`, `verify`, `query`, and `reuse`; reuses `tools/receipt-store.mjs` for `node:crypto` Ed25519 PEM loading (symlink-refusing), key IDs, secret-safe auth headers, and local/remote receipt stores. |
+| Portable registry library | `@typicalday/owenflow/registry` (`src/registry/`) | Node.js, `workerd` | `ModuleManifestV1`, `ReleaseCatalogEntryV1`, `ReverseDepResultV1`, and `owenflow.impact-plan.v1` validation/canonicalization; domain-separated Ed25519 signing/verification reusing `src/verification/`; deterministic, cycle-safe, fail-closed reverse-dependency resolver; and `planRegistryImpact` (`src/registry/impact.ts`). |
+| Verification primitives | `@typicalday/owenflow/verification` (`src/verification/`) | Node.js, `workerd` | RFC 8785 `canonicalJson`, `canonicalDigest`, `sha256:<64-hex>` digesting, `ReceiptCrypto` (WebCrypto / injected crypto), Ed25519 base64url helpers, `RemoteReceiptTrustPolicy`, `HttpReceiptStore`, and structural `R2ReceiptStore`. |
+| Registry CLI | `owenflow-registry` (`tools/registry.mjs`) | Node.js (trusted env) | Operator/CI commands for `publish`, `verify`, `query`, `reuse`, and `impact`; reuses `tools/receipt-store.mjs` for `node:crypto` Ed25519 PEM loading (symlink-refusing), key IDs, secret-safe auth headers, and local/remote receipt stores. |
 | Reference Worker service | `packages/registry-worker/` | Cloudflare `workerd` (repository-only package) | HTTP Worker combining `R2ReceiptStore` dual receipt routes (`/v1/:aa/:hex.json` and `/v1/receipts/:hex`), immutable R2 manifest storage, and SQLite `RegistryCatalogDO` with CAS epoch and `409 Conflict` enforcement. Not in root npm `workspaces` and excluded from the core tarball. |
 
 ## Core schemas and cryptographic signing (`src/registry/`)
@@ -115,6 +115,27 @@ When a shared module changes, downstream workflows and CI pipelines must determi
 - **Cycle safety:** Traversal tracks explicit visit/path state so cyclic dependency graphs never cause unbounded recursion or non-terminating loops. Illegal or unexpected dependency cycles are detected explicitly rather than silently dropped or truncated.
 - **Fail-closed integrity:** The resolver rejects malformed module identifiers, missing/dangling dependency references, inconsistent reverse edges, or configured traversal-limit overflows instead of returning a partial result. In Owenflow's verification model, an incomplete reverse-dependency closure is unsafe because omitting an affected consumer could cause CI to skip required verification suites.
 
+## Registry impact planning (`src/registry/impact.ts` and `owenflow.impact-plan.v1`)
+
+Reverse-dependency resolution identifies **which downstream modules are affected** by a change, while signed verification receipts prove **which verification obligations already have cryptographically valid passing evidence**. `planRegistryImpact` (`src/registry/impact.ts`, exported from `@typicalday/owenflow/registry`) combines both into a single deterministic, fail-closed planning contract: `owenflow.impact-plan.v1`.
+
+### Planning pipeline
+
+1. **Transitive obligation discovery:** Resolves direct and transitive reverse-dependency obligations across the pinned catalog snapshot using `resolveReverseDependencies` (preserving canonical sorted order and catalog `epoch` anchoring).
+2. **Signed receipt reuse evaluation:** For each impacted module obligation whose expected verification identity digest is known, checks supplied or store-backed `owenflow.verification-receipt.v1` receipts against the configured Ed25519 verification trust policy (`RemoteReceiptTrustPolicy` / trusted public keys, plus optional `expectedKeyId`):
+   - An obligation may be marked **reused** only when a cryptographically verified passing receipt matches the exact expected identity digest, integrity digest, and trust policy.
+   - Any missing, tampered, unsigned (when signing is required), wrong-key, non-passing, or digest-mismatched receipt marks the obligation as **required** (must re-verify) with a structured machine-readable reason code.
+3. **Fail-closed fallback:** If the catalog snapshot is incomplete or inconsistent, if reverse-dependency resolution fails (cycle, dangling reference, malformed coordinate, depth/node limit overflow), or if receipt verification/trust inputs are malformed or missing when required, `planRegistryImpact` **never silently narrows** the verification set—it records explicit fallback reasons and fails closed to full verification obligations.
+
+### `owenflow.impact-plan.v1` contract
+
+`owenflow.impact-plan.v1` provides a deterministic, machine-readable JSON document designed for multi-repo CI orchestrators:
+
+- **Schema & catalog anchor:** `schema: "owenflow.impact-plan.v1"` paired with the catalog `epoch` and queried target module coordinates.
+- **Mode & fallback transparency:** Explicit planning mode (`selective` vs. fail-closed `full` fallback) with structured `fallbackReasons` whenever safety invariants prevent narrowing.
+- **Canonical obligations & reuse outcomes:** Deterministically ordered direct and transitive dependent obligations, distinguishing obligations satisfied by verified signed receipts from obligations that must be executed, together with sanitized receipt verification metadata (never exposing raw auth tokens or private keys).
+- **Portable execution:** Because `src/registry/impact.ts` lives inside `@typicalday/owenflow/registry`, `planRegistryImpact` runs identically in Node.js CI tooling and Cloudflare `workerd` control planes with zero Node built-ins and zero new runtime dependencies.
+
 ## `owenflow-registry` CLI (`tools/registry.mjs`)
 
 `tools/registry.mjs` is exposed as the `owenflow-registry` binary in `@typicalday/owenflow` and runs in the trusted Node.js verification/CI environment alongside `owenflow-policy` and `owenflow-check`.
@@ -132,6 +153,7 @@ To avoid duplicating cryptographic or filesystem hardening logic, `tools/registr
 | **Verify** | Validates manifest schema, recomputes RFC 8785 + SHA-256 digests, verifies Ed25519 signatures against trusted public keys, and checks referenced verification receipts without trusting unverified remote responses. |
 | **Query** | Reads release catalog entries (`ReleaseCatalogEntryV1`), immutable manifests (`ModuleManifestV1`), and transitive reverse-dependency closures (`ReverseDepResultV1`) pinned to a catalog `epoch`. |
 | **Reuse** | Coordinates manifest-linked receipt lookups with `tools/receipt-store.mjs` / `HttpReceiptStore` so clean, unchanged downstream suites can reuse cryptographically verified passing receipts while dirty or impacted subjects still re-run. |
+| **Impact** (`owenflow-registry impact`) | Runs `planRegistryImpact` (`src/registry/impact.ts`) over local or remote catalog state and configured receipt stores (`tools/receipt-store.mjs`), combining reverse-dependency obligations with Ed25519-verified receipt reuse and fail-closed fallback to emit machine-readable `owenflow.impact-plan.v1` JSON for multi-repo CI orchestration. |
 
 ## Reference Cloudflare Worker service (`packages/registry-worker/`)
 
@@ -223,5 +245,6 @@ Every layer of the split-plane registry is gated by deterministic, offline-capab
 | Immutable manifest storage | Attempt to publish conflicting manifest bytes under an existing immutable digest/release slot | Returns `409 Conflict`; existing R2 manifest and catalog state remain unchanged |
 | Catalog epoch CAS | Submit a catalog mutation with a stale `expectedEpoch` | `RegistryCatalogDO` aborts SQLite transaction and returns `409 Conflict` with current `epoch` |
 | Reverse-dependency safety | Query over a cyclic graph, dangling/missing dependency edge, or malformed module identifier | Fails closed deterministically without infinite recursion or silent partial results |
+| Registry impact planning (`owenflow.impact-plan.v1`) | Run `planRegistryImpact` / `owenflow-registry impact` with a tampered receipt, unsigned receipt under a required verify key, stale/missing receipt digest, cyclic/dangling reverse-dep graph, or missing trust policy | Never silently skips an impacted module; tampered/untrusted receipts force re-verification and graph/policy anomalies trigger fail-closed fallback with explicit reason codes |
 | `src/registry/` purity | Import `node:crypto`, `node:fs`, `packages/registry-worker/`, `tools/`, or reference `fetch`/`process`/`console` in `src/registry/` | Rejected by `.dev/runtime-boundaries.mjs` and covered by `.dev/runtime-boundaries.test.mjs` |
 | Core tarball exclusion | Pack `@typicalday/owenflow` and inspect tarball manifest, `files`, `exports`, `bin`, and fresh `npm`/`pnpm` consumer installs | `packages/registry-worker/` and its dependencies are absent; root `dependencies` contains only `@cfworker/json-schema` |

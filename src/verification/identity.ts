@@ -283,6 +283,41 @@ export function canonicalizeVerificationIdentity(identity: VerificationIdentityV
 
 const utf8Encoder = new TextEncoder();
 
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (let index = 0; index < bytes.length; index++) {
+    hex += bytes[index]!.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+/**
+ * Compute the canonical RFC 8785 + SHA-256 digest (`sha256:<64-hex>`) of any strict JSON value.
+ * Uses the supplied `ReceiptHasher` when provided, or WebCrypto `SubtleCrypto` (`SHA-256`) by default.
+ */
+export async function canonicalDigest(
+  value: unknown,
+  hasher?: ReceiptHasher,
+): Promise<Sha256Digest> {
+  const canonical = canonicalJson(value);
+  const bytes = utf8Encoder.encode(canonical);
+  if (hasher !== undefined) {
+    if (hasher === null || typeof hasher !== 'object' || typeof hasher.sha256 !== 'function') {
+      throw new TypeError('ReceiptHasher with sha256() is required');
+    }
+    const hex = await hasher.sha256(bytes);
+    return normalizeSha256Hex(hex, 'canonical sha256 digest');
+  }
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('WebCrypto SubtleCrypto is unavailable in this runtime');
+  }
+  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  copy.set(bytes);
+  const digest = await subtle.digest('SHA-256', copy);
+  return normalizeSha256Hex(bytesToHex(new Uint8Array(digest)), 'canonical sha256 digest');
+}
+
 export async function computeIdentityDigest(
   identity: VerificationIdentityV1,
   hasher: ReceiptHasher,

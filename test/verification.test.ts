@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compileWorkflow, defineArtifact, defineStep, runWorkflow } from '../src/core/index.ts';
 import type { JsonSchema } from '../src/core/index.ts';
-import { canonicalJson, planVerification } from '../src/verification/index.ts';
+import { canonicalDigest, canonicalJson, planVerification } from '../src/verification/index.ts';
 import type { VerificationChanges, VerificationSuite } from '../src/verification/index.ts';
 
 const input = defineArtifact<number>('input', { type: 'number' });
@@ -419,4 +419,30 @@ test('planVerification uses RFC 8785 canonical JSON for contract drift compariso
   });
   assert.equal(changed.mode, 'selective');
   assert.ok(changed.selected.some(({ id }) => id === 'left-contract'));
+});
+
+test('canonicalDigest produces deterministic RFC 8785 SHA-256 digests with WebCrypto or injected hasher', async () => {
+  const first = await canonicalDigest({ b: 2, a: -0, nested: { z: true, y: [1, 2e-3] } });
+  const second = await canonicalDigest({ nested: { y: [1, 0.002], z: true }, a: 0, b: 2 });
+  assert.match(first, /^sha256:[0-9a-f]{64}$/u);
+  assert.equal(first, second);
+
+  const different = await canonicalDigest({ b: 2, a: 1, nested: { z: true, y: [1, 0.002] } });
+  assert.notEqual(first, different);
+
+  let observedInput = '';
+  const custom = await canonicalDigest(
+    { b: 2, a: 1 },
+    {
+      sha256(bytes) {
+        observedInput = new TextDecoder().decode(bytes);
+        return 'f'.repeat(64);
+      },
+    },
+  );
+  assert.equal(observedInput, '{"a":1,"b":2}');
+  assert.equal(custom, `sha256:${'f'.repeat(64)}`);
+
+  await assert.rejects(() => canonicalDigest({ bad: Number.NaN }), TypeError);
+  await assert.rejects(() => canonicalDigest({ ok: 1 }, {} as never), TypeError);
 });

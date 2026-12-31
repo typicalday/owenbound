@@ -6,67 +6,81 @@ Owenflow is an in-process TypeScript workflow runtime paired with static pure-ha
 
 Owenflow separates **what a workflow decides** from **how a transport invokes it** and **how changes are verified**:
 
-1. **Core runtime (`@typicalday/owenflow`)** compiles an explicit DAG of named artifact roles and typed steps, validates and freezes JSON snapshots at every boundary, schedules ready steps in memory, propagates cooperative cancellation, and emits provenance traces.
-2. **Portable recording (`@typicalday/owenflow/recording`)** projects engine lifecycle events into a versioned `schemaVersion: 1` invocation document with metadata-by-default capture, explicit allowlists, byte/depth budgets, and create-only storage sinks (`@typicalday/owenflow/adapters/r2` or custom `RecordingSink` implementations).
-3. **Static policy, verification, and registry tooling (`owenflow-policy`, `owenflow-check`, `owenflow-registry`)** enforces pure-handler source boundaries, checks delegated step edit scopes against an approved Git baseline, computes selective or full verification plans (human-readable or machine-readable `owenflow.verification-plan.v1`), and publishes, verifies, queries, and reuses signed module manifests and verification receipts.
-4. **Split-plane module registry (`@typicalday/owenflow/registry` and optional `packages/registry-worker/`)** pairs portable RFC 8785 + SHA-256 + Ed25519 manifest schemas and a deterministic, cycle-safe, fail-closed reverse-dependency resolver in the core package with a private, self-contained, repository-only Cloudflare Worker + R2 + SQLite `RegistryCatalogDO` reference package.
-5. **Optional local inspector (`@typicalday/owenflow-inspect`)** provides a Node filesystem sink and a single-user, read-only local browser viewer for v1 invocation records while remaining strictly excluded from the core runtime package.
+1. **Core runtime (`@typicalday/owenflow`)** compiles an explicit DAG of named artifact roles and typed steps, validates and freezes JSON snapshots at every boundary, schedules ready steps in memory, propagates cooperative cancellation, and emits provenance traces. `src/core/` stays minimal and untouched as higher-level layers compose around it.
+2. **Portable recording (`@typicalday/owenflow/recording`)** projects engine lifecycle events into a versioned `schemaVersion: 1` invocation document with metadata-by-default capture, explicit allowlists, byte/depth budgets (`capturedJsonSize`), and create-only storage sinks (`@typicalday/owenflow/adapters/r2` or custom `RecordingSink` implementations).
+3. **Progressive rollout (`@typicalday/owenflow/rollout`)** wraps enrolled steps in `legacy`, `compare`, or `candidate` execution modes with deterministic `uint32` cohort sampling via `canonicalDigest`, `capturedJsonSize` comparison budgets, `AbortSignal.timeout`/`AbortSignal.any` deadlines, and metadata-only telemetry.
+4. **Verified dynamic execution (`@typicalday/owenflow/dynamic` and `@typicalday/owenflow/adapters/dynamic-worker`)** verifies Ed25519-signed module manifests and SHA-256 source files into WeakMap-branded immutable `VerifiedModuleBundle` handles (`verifyDynamicModule`), lifts verified bundles into standard Owenflow steps (`createVerifiedDynamicRunner`, `defineVerifiedDynamicStep`), and executes them inside Cloudflare Dynamic Worker isolates via structural bindings (zero `@cloudflare/workers-types`) with fail-closed `globalOutbound: null` egress isolation.
+5. **Static policy, verification, and registry tooling (`owenflow-policy`, `owenflow-check`, `owenflow-registry`)** enforces pure-handler source boundaries, checks delegated step edit scopes against an approved Git baseline, computes selective or full verification plans (`owenflow.verification-plan.v1`), and publishes, verifies, queries, reuses receipts, and computes multi-repo impact plans (`owenflow.impact-plan.v1` via `owenflow-registry impact`).
+6. **Split-plane module registry (`@typicalday/owenflow/registry` and optional `packages/registry-worker/`)** pairs portable RFC 8785 + SHA-256 + Ed25519 manifest schemas, a deterministic cycle-safe fail-closed reverse-dependency resolver, and `planRegistryImpact` (`src/registry/impact.ts`) in the core package with a private, self-contained, repository-only Cloudflare Worker + R2 + SQLite `RegistryCatalogDO` reference package.
+7. **Optional local inspector (`@typicalday/owenflow-inspect`)** provides a Node filesystem sink and a single-user, read-only local browser viewer for v1 invocation records while remaining strictly excluded from the core runtime package.
 
 ```mermaid
 flowchart TB
-    subgraph App["Application Checkout (Standalone or --app <root-rel>)"]
-        Hosts["Transport Hosts & Adapters (HTTP/Hono, CLI, Worker)"]
-        Workflows["Workflows (compileWorkflow, bindings)"]
-        Declarations["Declarations (ArtifactDefinition, JSON Schema)"]
-        Steps["Pure Step Handlers & Private Modules (steps/<id>/run.ts)"]
-        Inventory[".owenflow-policy.json (owner-controlled enrollment)"]
-    end
+  subgraph App["Application Checkout (Standalone or --app <root-rel>)"]
+    Hosts["Transport Hosts & Adapters (HTTP/Hono, CLI, Worker)"]
+    Workflows["Workflows (compileWorkflow, bindings)"]
+    Declarations["Declarations (ArtifactDefinition, JSON Schema)"]
+    Steps["Pure Step Handlers & Private Modules (steps/<id>/run.ts)"]
+    Inventory[".owenflow-policy.json (owner-controlled enrollment)"]
+  end
 
-    subgraph Core["Core Package (@typicalday/owenflow) — Node & workerd"]
-        Engine["Engine (src/core/) — compileWorkflow, runWorkflow, traces"]
-        Recorder["Portable Recorder (src/recording/) — schemaVersion 1, decoder"]
-        R2["R2 Sink (src/adapters/r2/) — create-only persistence"]
-        VerifyLib["Verification Planner & Receipts (src/verification/) — planVerification, RFC 8785, Ed25519, Stores"]
-        RegistryLib["Module Registry Core (src/registry/) — Manifests, Signing, Reverse-Dep Resolver"]
-        Schema["@cfworker/json-schema (sole runtime dependency)"]
-    end
+  subgraph Core["Core Package (@typicalday/owenflow) — Node & workerd"]
+    Engine["Engine (src/core/) — compileWorkflow, runWorkflow, traces"]
+    Recorder["Portable Recorder (src/recording/) — schemaVersion 1, byte-budget, decoder"]
+    R2["R2 Sink (src/adapters/r2/) — create-only persistence"]
+    VerifyLib["Verification & Receipts (src/verification/) — planVerification, canonicalJson, canonicalDigest, Ed25519, Stores"]
+    RegistryLib["Module Registry Core (src/registry/) — Manifests, Signing, Reverse-Dep Resolver, planRegistryImpact"]
+    RolloutLib["Progressive Rollout (src/rollout/) — createRolloutController, wrapStepWithRollout"]
+    DynamicLib["Verified Dynamic Core (src/dynamic/) — WeakMap VerifiedModuleBundle, verifyDynamicModule"]
+    DynWorkerAdapter["Dynamic Worker Adapter (src/adapters/dynamic-worker/) — structural CF binding, globalOutbound: null"]
+    Schema["@cfworker/json-schema (sole runtime dependency)"]
+  end
 
-    subgraph Tooling["Bundled Node CLIs (tools/*.mjs) — Trusted Verification Env"]
-        PolicyCLI["owenflow-policy — application lint & Git scope guard"]
-        CheckCLI["owenflow-check — selective/full verification & plan v1"]
-        RegistryCLI["owenflow-registry — manifest publish/verify/query & receipt reuse"]
-    end
+  subgraph Tooling["Bundled Node CLIs (tools/*.mjs) — Trusted Verification Env"]
+    PolicyCLI["owenflow-policy — application lint & Git scope guard"]
+    CheckCLI["owenflow-check — selective/full verification & plan v1"]
+    RegistryCLI["owenflow-registry — publish/verify/query/reuse & impact (owenflow.impact-plan.v1)"]
+  end
 
-    subgraph RegistryService["Repository-Only Package (packages/registry-worker/) — Cloudflare workerd Only"]
-        RegistryWorker["Registry Worker — Dual Receipt Routes, R2 Manifests, SQLite RegistryCatalogDO"]
-    end
+  subgraph RegistryService["Repository-Only Package (packages/registry-worker/) — Cloudflare workerd Only"]
+    RegistryWorker["Registry Worker — Dual Receipt Routes, R2 Manifests, SQLite RegistryCatalogDO"]
+  end
 
-    subgraph Inspector["Optional Workspace (@typicalday/owenflow-inspect) — Node Local Only"]
-        FSSink["Filesystem Sink (@typicalday/owenflow-inspect/filesystem)"]
-        LocalUI["Read-only Local Viewer (owenflow-inspect CLI)"]
-    end
+  subgraph Inspector["Optional Workspace (@typicalday/owenflow-inspect) — Node Local Only"]
+    FSSink["Filesystem Sink (@typicalday/owenflow-inspect/filesystem)"]
+    LocalUI["Read-only Local Viewer (owenflow-inspect CLI)"]
+  end
 
-    Hosts --> Workflows
-    Hosts --> Recorder
-    Workflows --> Steps
-    Workflows --> Declarations
-    Steps -. "import type only" .-> Declarations
-    Workflows --> Engine
-    Engine --> Schema
-    Recorder --> Engine
-    R2 --> Recorder
-    VerifyLib --> Engine
-    RegistryLib --> VerifyLib
-    RegistryLib --> Engine
-    PolicyCLI -. "reads baseline & lints" .-> Inventory
-    PolicyCLI -. "checks static AST" .-> App
-    CheckCLI --> PolicyCLI
-    RegistryCLI --> RegistryLib
-    RegistryCLI --> VerifyLib
-    RegistryWorker --> RegistryLib
-    RegistryWorker --> VerifyLib
-    FSSink --> Recorder
-    LocalUI --> FSSink
+  Hosts --> Workflows
+  Hosts --> Recorder
+  Workflows --> Steps
+  Workflows --> Declarations
+  Steps -. "import type only" .-> Declarations
+  Workflows --> Engine
+  Engine --> Schema
+  Recorder --> Engine
+  R2 --> Recorder
+  VerifyLib --> Engine
+  RegistryLib --> VerifyLib
+  RegistryLib --> Engine
+  RolloutLib --> VerifyLib
+  RolloutLib --> Recorder
+  RolloutLib --> Engine
+  DynamicLib --> RegistryLib
+  DynamicLib --> VerifyLib
+  DynamicLib --> Engine
+  DynWorkerAdapter --> DynamicLib
+  DynWorkerAdapter --> VerifyLib
+  DynWorkerAdapter --> Engine
+  PolicyCLI -. "reads baseline & lints" .-> Inventory
+  PolicyCLI -. "checks static AST" .-> App
+  CheckCLI --> PolicyCLI
+  RegistryCLI --> RegistryLib
+  RegistryCLI --> VerifyLib
+  RegistryWorker --> RegistryLib
+  RegistryWorker --> VerifyLib
+  FSSink --> Recorder
+  LocalUI --> FSSink
 ```
 
 ## Architectural layers and package boundaries
@@ -75,12 +89,15 @@ Layer boundaries are mechanically enforced by static import checks (`npm run lin
 
 | Layer | Location / Export | Runtime Target | Responsibility | Enforced Boundary |
 | --- | --- | --- | --- | --- |
-| Core engine | `@typicalday/owenflow`, `/artifact`, `/step-api` (`src/core/`) | Node.js, `workerd` | Graph admission, Draft 2020-12 schema validation, frozen JSON snapshots, scheduling, cancellation, traces | Single runtime dependency (`@cfworker/json-schema`); zero Node built-ins; no `fetch`, `process`, `console`, or timers |
-| Portable recording | `@typicalday/owenflow/recording`, `/recording/format`, `/recording/invocation-record.schema.json` (`src/recording/`) | Node.js, `workerd` | Event capture, field allowlist projection, byte/nesting budgets, strict v1 decoding | Consumes core hooks and JSON Schema validator only; zero transport or filesystem I/O |
-| R2 storage adapter | `@typicalday/owenflow/adapters/r2` (`src/adapters/r2/`) | `workerd` (or R2-compatible binding) | Create-only `runs/<invocationId>.json` persistence via conditional put | Depends only on recording format/types; no core internals |
-| Verification library | `@typicalday/owenflow/verification` (`src/verification/`) | Node.js, `workerd` | Programmatic `planVerification`, RFC 8785 canonical JSON (`canonicalJson`), and content-addressed verification receipts & stores | Pure computation and portable stores (`fetch` allowlisted solely to `http-store.ts`); zero Node built-ins |
-| Module registry library | `@typicalday/owenflow/registry` (`src/registry/`) | Node.js, `workerd` | `ModuleManifestV1`, `ReleaseCatalogEntryV1`, `ReverseDepResultV1`, RFC 8785 + SHA-256 + Ed25519 signing/verification, and deterministic cycle-safe fail-closed reverse-dep resolver | Imports only `src/{registry,verification,core}`; zero Node built-ins, `fetch`, `process`, `console`, or timers |
-| Static policy, check, & registry CLIs | `owenflow-policy`, `owenflow-check`, `owenflow-registry` (`tools/*.mjs`) | Node.js (trusted verification env) | AST isolation lint, delegated Git edit-scope guard, selective/full test planning, advisory npm dependency reporting, and signed registry/receipt CLI workflows | Never imported by runtime; requires TypeScript only in the trusted verification installation; allowlisted in package verification |
+| Core engine | `@typicalday/owenflow`, `/artifact`, `/step-api` (`src/core/`) | Node.js, `workerd` | Graph admission, Draft 2020-12 schema validation, frozen JSON snapshots, scheduling, cancellation, traces | Single runtime dependency (`@cfworker/json-schema`); zero Node built-ins; no `fetch`, `process`, `console`, or timers; remains untouched by higher layers |
+| Portable recording | `@typicalday/owenflow/recording`, `/recording/format`, `/recording/invocation-record.schema.json` (`src/recording/`) | Node.js, `workerd` | Event capture, field allowlist projection, byte/nesting budgets (`capturedJsonSize`), strict v1 decoding | Consumes core hooks and JSON Schema validator only; zero transport or filesystem I/O |
+| R2 storage adapter | `@typicalday/owenflow/adapters/r2` (`src/adapters/r2/`) | `workerd` (or R2-compatible binding) | Create-only `runs/<invocationId>.json` persistence via conditional put | Structural R2 binding (zero `@cloudflare/workers-types`); depends only on recording format/types; no core internals |
+| Verification library | `@typicalday/owenflow/verification` (`src/verification/`) | Node.js, `workerd` | Programmatic `planVerification`, RFC 8785 `canonicalJson` & `canonicalDigest`, and content-addressed verification receipts & stores | Pure computation and portable stores (`fetch` allowlisted solely to `src/verification/http-store.ts`); zero Node built-ins |
+| Module registry library | `@typicalday/owenflow/registry` (`src/registry/`) | Node.js, `workerd` | `ModuleManifestV1`, `ReleaseCatalogEntryV1`, `ReverseDepResultV1`, RFC 8785 + SHA-256 + Ed25519 signing/verification, deterministic cycle-safe reverse-dep resolver, and `planRegistryImpact` (`owenflow.impact-plan.v1`) | Imports only `src/{registry,verification,core}`; zero Node built-ins, `fetch`, `process`, `console`, or timers |
+| Progressive rollout | `@typicalday/owenflow/rollout` (`src/rollout/`) | Node.js, `workerd` | `createRolloutController`, `wrapStepWithRollout`, `legacy\|compare\|candidate` modes, `uint32` `canonicalDigest` cohort sampling, `capturedJsonSize` budgets, `AbortSignal.timeout`/`AbortSignal.any`, metadata-only telemetry | Imports only `src/{rollout,verification,core}` and `src/recording/byte-budget.ts` (plus recording types); zero Node built-ins, timers, `fetch`, `process`, or `console` |
+| Verified dynamic modules | `@typicalday/owenflow/dynamic` (`src/dynamic/`) | Node.js, `workerd` | `verifyDynamicModule` (Ed25519 + SHA-256), WeakMap-branded immutable `VerifiedModuleBundle`, `createVerifiedDynamicRunner`, `defineVerifiedDynamicStep` | Imports only `src/{dynamic,registry,verification,core}`; zero Node built-ins, `eval`, `Function`, dynamic `import()`, timers, `fetch`, `process`, or `console` |
+| Dynamic Worker adapter | `@typicalday/owenflow/adapters/dynamic-worker` (`src/adapters/dynamic-worker/`) | `workerd` (or structural loader binding) | Structural Cloudflare Dynamic Worker execution enforcing fail-closed `globalOutbound: null` egress isolation, JSON boundary checks, and `AbortSignal` deadlines | Structural bindings only (zero `@cloudflare/workers-types`); zero Node built-ins, timers, global `fetch`, `process`, or `console` |
+| Static policy, check, & registry CLIs | `owenflow-policy`, `owenflow-check`, `owenflow-registry` (`tools/*.mjs`) | Node.js (trusted verification env) | AST isolation lint, delegated Git edit-scope guard, selective/full test planning, advisory npm dependency reporting, signed registry/receipt CLI workflows, and `owenflow-registry impact` (`owenflow.impact-plan.v1`) | Never imported by runtime; requires TypeScript only in the trusted verification installation; allowlisted in package verification |
 | Optional registry worker | `packages/registry-worker/` | Cloudflare `workerd` (R2 + SQLite DO) | Reference split-plane registry service with dual receipt routes (`/v1/:aa/:hex.json`, `/v1/receipts/:hex`), immutable R2 manifests, SQLite `RegistryCatalogDO` CAS epoch, and `409` conflict handling | Private, self-contained repository-only package (not in root npm `workspaces`), strictly excluded from `@typicalday/owenflow` tarball, `files`, `exports`, and `bin`; verified by boundary lint, offline Wrangler dry-run, and local `workerd` tests |
 | Optional local inspector | `@typicalday/owenflow-inspect`, `/filesystem` (`packages/inspect/`) | Node.js (single-user local) | Create-only local JSON files and read-only HTTP/browser viewer | Strictly excluded from `@typicalday/owenflow` tarball, `exports`, and `bin`; negative-controlled in package checks |
 
@@ -136,10 +153,20 @@ Owenflow supports two repository layouts with the same verification invariants:
 - **Standalone single-repo mode:** The Owenflow application sits at the Git checkout root (`./.owenflow-policy.json`), and `owenflow-check` / `owenflow-policy` operate directly on the root.
 - **Embedded workspace mode (`--app <root-rel>`):** An Owenflow application resides in a validated repository-relative subdirectory (for example, `packages/orders` or `apps/billing`) inside a larger Git repository. Both `owenflow-policy` and `owenflow-check` resolve application paths through `<root-rel>` while inspecting the **whole Git checkout delta** against the approved baseline so edits outside `<root-rel>` cannot silently bypass delegated scope checks or selective-verification fallbacks.
 
-## Fail-closed `pnpm` support and runtime matrix
+## Progressive rollout, verified dynamic execution, and registry impact planning
 
-`@typicalday/owenflow` is packaged as a single `.tgz` artifact and qualified in fresh `npm` and `pnpm` consumers across both Node.js (`>=22.13.0`) and Cloudflare `workerd`:
+Building on the unchanged `src/core/` engine, `src/verification/` (`canonicalDigest` + Ed25519 receipts), and `src/registry/` (manifests + reverse-dependency resolution), Owenflow adds three composable, `workerd`-safe layers:
 
+- **Progressive step rollout (`@typicalday/owenflow/rollout`):** `createRolloutController` and `wrapStepWithRollout` govern `legacy | compare | candidate` migrations using deterministic `uint32` cohort sampling derived from `canonicalDigest`, `capturedJsonSize` comparison byte/depth caps, `AbortSignal.timeout`/`AbortSignal.any` deadlines (zero timers), and metadata-only telemetry. See [Progressive Step Rollout](./progressive-rollout.md).
+- **Verified dynamic modules & Dynamic Worker execution (`@typicalday/owenflow/dynamic`, `@typicalday/owenflow/adapters/dynamic-worker`):** `verifyDynamicModule` validates Ed25519-signed manifests and SHA-256 source files to mint WeakMap-branded immutable `VerifiedModuleBundle` handles consumed by `createVerifiedDynamicRunner` and `defineVerifiedDynamicStep`. The structural Cloudflare Dynamic Worker adapter enforces `globalOutbound: null` egress isolation with zero `@cloudflare/workers-types` dependency. See [Verified Dynamic Modules](./verified-dynamic-execution.md).
+- **Multi-repo registry impact planning (`src/registry/impact.ts`, `owenflow-registry impact`):** `planRegistryImpact` combines deterministic reverse-dependency obligations (`ReverseDepResultV1`) with signed `owenflow.verification-receipt.v1` reuse and fail-closed fallback, emitting machine-readable `owenflow.impact-plan.v1` JSON. See [Split-Plane Module Registry](./module-registry.md).
+
+## Offline `check:full` qualification and runtime matrix
+
+`@typicalday/owenflow` is packaged as a single `.tgz` artifact and qualified **100% offline** via `npm run check:full` (orchestrated by `.dev/run-checks.mjs` and `.dev/check-package.mjs`) in fresh `npm` and `pnpm` consumers across both Node.js (`>=22.13.0`) and Cloudflare `workerd`:
+
+- **Boundary & export verification:** `npm run lint:isolation` (`.dev/runtime-boundaries.mjs` + `.dev/check-step-boundaries.mjs`) enforces all layer rules across `src/{core,recording,adapters,verification,registry,rollout,dynamic}/`, `packages/inspect/`, and `packages/registry-worker/`, while `.dev/check-package.mjs` verifies exact `package.json` `exports`, `files`, `tsconfig.json` paths, single runtime dependency (`@cfworker/json-schema` only, zero `@cloudflare/workers-types`), and non-stale `dist/src/*` output.
+- **Offline `workerd` probes:** Local `workerd` smoke and package probes execute the retained `.tgz` offline across core workflows, recording, R2/HTTP/composite verification stores, `canonicalDigest`, `@typicalday/owenflow/rollout`, `@typicalday/owenflow/dynamic`, `@typicalday/owenflow/adapters/dynamic-worker` (`globalOutbound: null`), and `@typicalday/owenflow/registry` (`planRegistryImpact`).
 - **npm:** Full runtime/CLI qualification plus advisory step dependency reporting for npm v2/v3 `package-lock.json` changes. Lockfile edits still trigger full verification.
 - **pnpm:** Full runtime/CLI qualification in strict `pnpm` installs, with **fail-closed** handling for `pnpm-lock.yaml` and `pnpm-workspace.yaml`. Changes to pnpm lockfiles or workspace manifests trigger `full` verification mode and emit explicit coverage limitations in dependency reporting without introducing a custom YAML parser or any new runtime dependencies.
 
@@ -152,8 +179,10 @@ See [ADR-0001: v0 Runtime, Package Manager, and Workspace Support Matrix](./adr-
 | [Design Principles](./design-principles.md) | Core invariants, pure-handler isolation rules, verification-plan v1 contract, workspace scope model, and negative controls |
 | [v0 Scope and Roadmap](./v0-scope-and-roadmap.md) | What is in scope for v0, explicit non-goals, qualification gates, and post-v0 direction |
 | [ADR-0001: v0 Support Matrix](./adr-0001-v0-support-matrix.md) | Formal support matrix and decision record for Node.js, `workerd`, `npm`, `pnpm`, standalone vs. `--app` modes, and packaging |
-| [Verification Receipts](./verification-receipts.md) | Content-addressed verification identities, RFC 8785 + Ed25519 receipts, local/remote/composite stores, and negative controls |
-| [Module Registry](./module-registry.md) | Split-plane module registry design, `src/registry/` schemas & signing, reverse-dep resolver, `owenflow-registry` CLI, Cloudflare Worker/R2/SQLite `RegistryCatalogDO`, boundaries, and verification |
+| [Verification Receipts](./verification-receipts.md) | Content-addressed verification identities, `canonicalDigest`, RFC 8785 + Ed25519 receipts, local/remote/composite stores, and negative controls |
+| [Module Registry](./module-registry.md) | Split-plane module registry design, `src/registry/` schemas & signing, reverse-dep resolver, `planRegistryImpact` (`owenflow.impact-plan.v1`), `owenflow-registry` CLI (including `impact`), Cloudflare Worker/R2/SQLite `RegistryCatalogDO`, boundaries, and verification |
+| [Progressive Step Rollout](./progressive-rollout.md) | `canonicalDigest` (`@typicalday/owenflow/verification`), `@typicalday/owenflow/rollout` (`createRolloutController`, `wrapStepWithRollout`), `legacy\|compare\|candidate` modes, `uint32` sampling, `capturedJsonSize` budgets, `AbortSignal.timeout`/`AbortSignal.any`, and metadata-only telemetry |
+| [Verified Dynamic Modules](./verified-dynamic-execution.md) | WeakMap-branded immutable `VerifiedModuleBundle` (`@typicalday/owenflow/dynamic`), `verifyDynamicModule` Ed25519 + SHA-256 admission, `createVerifiedDynamicRunner`, `defineVerifiedDynamicStep`, and structural Cloudflare Dynamic Worker adapter (`@typicalday/owenflow/adapters/dynamic-worker`, `globalOutbound: null`) |
 | [Engineering Charter](../charter.md) | Ownership rules, step authoring/review guidance, and repository filing rules |
 | [Execution Model](../execution-model.md) | Runtime graph compilation, validation profile, cancellation, traces, and programmatic verification planner |
 | [Recording](../recording.md) | `schemaVersion: 1` capture policy, storage adapters, and verification ownership |
