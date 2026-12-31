@@ -1052,3 +1052,55 @@ test('application linter supports Worker and library adapter profiles while reje
     assert.ok(findings.some((finding) => evidence.test(finding)), `adapter ${name}: ${findings.join('\n')}`);
   }
 });
+
+test('application linter permits Phase E framework subpaths in acceptance/integration/verification and rejects them in isolated roles', (t) => {
+  const subpaths = [
+    '@typicalday/owenflow/rollout',
+    '@typicalday/owenflow/dynamic',
+    '@typicalday/owenflow/adapters/dynamic-worker',
+    '@typicalday/owenflow/registry',
+  ];
+
+  // Positive: acceptance, integration, and verification suites can import Phase E subpaths.
+  {
+    const { root, files } = appFixture(t);
+    const approval = JSON.parse(files['.owenflow-policy.json']);
+    approval.isolation.workflows[0].integration = ['tests/phase-e.integration.test.ts'];
+    approval.isolation.verification = [...(approval.isolation.verification ?? []), 'verification/phase-e.verify.mjs'];
+    write(
+      root,
+      'workflow.test.ts',
+      `import { createRolloutController } from '@typicalday/owenflow/rollout';\n${files['workflow.test.ts']}\nvoid createRolloutController;`,
+    );
+    write(
+      root,
+      'tests/phase-e.integration.test.ts',
+      `import { test } from 'node:test';\nimport { graph } from '../workflow.ts';\nimport { verifyDynamicModule } from '@typicalday/owenflow/dynamic';\nimport { createDynamicWorkerExecutor } from '@typicalday/owenflow/adapters/dynamic-worker';\ntest('uses phase e', () => { void graph; void verifyDynamicModule; void createDynamicWorkerExecutor; });`,
+    );
+    write(
+      root,
+      'verification/phase-e.verify.mjs',
+      `import { planRegistryImpact } from '@typicalday/owenflow/registry';\nvoid planRegistryImpact;`,
+    );
+    assert.deepEqual(lintApplication(root, { inventory: approval }), []);
+  }
+
+  // Negative: handler, adapter, workflow, and unit roles must still reject Phase E subpaths fail-closed.
+  const restricted = [
+    ['handler', 'steps/domain/run.ts'],
+    ['adapter', 'run.ts'],
+    ['workflow', 'workflow.ts'],
+    ['unit', 'steps/domain/run.test.ts'],
+  ];
+  for (const subpath of subpaths) {
+    for (const [role, relPath] of restricted) {
+      const { root, files } = appFixture(t);
+      write(root, relPath, `import { something } from '${subpath}';\n${files[relPath]}`);
+      const findings = lintApplication(root);
+      assert.ok(
+        findings.some((finding) => finding.includes(`${role}: ${subpath}`)),
+        `expected ${role} to reject ${subpath}, got: ${findings.join('\n')}`,
+      );
+    }
+  }
+});

@@ -31,6 +31,17 @@ const frameworkExports = new Map([
   [`${packagePrefix}/artifact`, new Set(['ArtifactDefinition', 'defineArtifact'])],
   [`${packagePrefix}/step-api`, new Set(['StepDefinition', 'defineStep'])],
   [`${packagePrefix}/verification`, new Set()],
+  [`${packagePrefix}/rollout`, new Set()],
+  [`${packagePrefix}/dynamic`, new Set()],
+  [`${packagePrefix}/adapters/dynamic-worker`, new Set()],
+  [`${packagePrefix}/registry`, new Set()],
+]);
+const nonUnitFrameworkSubpaths = new Set([
+  `${packagePrefix}/verification`,
+  `${packagePrefix}/rollout`,
+  `${packagePrefix}/dynamic`,
+  `${packagePrefix}/adapters/dynamic-worker`,
+  `${packagePrefix}/registry`,
 ]);
 function requireInventory(condition, message) {
   if (!condition) throw new Error(`${inventoryPath}: ${message}`);
@@ -244,7 +255,7 @@ function externalPermitted(role, target, names, typeOnly) {
       return names.every((name) => ['default', 'test', 'it', 'describe', 'suite', 'before', 'after', 'beforeEach', 'afterEach'].includes(name));
     }
     const exported = frameworkExports.get(target);
-    if (!exported || target === `${packagePrefix}/verification`) return false;
+    if (!exported || nonUnitFrameworkSubpaths.has(target)) return false;
     if (typeOnly) return true;
     const allowedUnit = ['compileWorkflow', 'describeWorkflow', 'runWorkflow', 'StepDefinition', 'defineStep', 'WorkflowRunError'];
     return names.every((name) => exported.has(name) && allowedUnit.includes(name));
