@@ -1,0 +1,22 @@
+{
+  "name": "@typicalday/owenflow-registry-worker",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "description": "Reference Cloudflare Worker + R2 + SQLite RegistryCatalogDO service for Owenflow verification receipts and module manifests",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "deploy:dry-run": "node scripts/deploy-dry-run.mjs",
+    "test:unit": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test test/integration.test.mjs",
+    "test:workerd": "node harness/workerd-integration.mjs",
+    "test": "npm run test:unit && npm run test:workerd"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "workerd": "1.20261123.1"
+  }
+}
