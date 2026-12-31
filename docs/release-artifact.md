@@ -63,6 +63,20 @@ test "$published" = "$expected" && test "$next" = '0.1.0-rc.3'
 
 ## Release candidate notes
 
+### 0.1.0-rc.6
+
+- Added the portable, `workerd`-safe `@typicalday/owenflow/registry` subpath export (`src/registry/`) with versioned `ModuleManifestV1`, `ReleaseCatalogEntryV1`, and `ReverseDepResultV1` schemas, RFC-8785 and SHA-256 integrity digesting, domain-separated Ed25519 signing and verification, and a deterministic, cycle-safe, fail-closed reverse-dependency resolver.
+- Added the `owenflow-registry` CLI (`tools/registry.mjs`) for `publish`, `verify`, `query`, and `reuse` workflows, reusing `tools/receipt-store.mjs` for Ed25519 key loading, symlink guards, and secret-safe remote HTTP transport.
+- Added the repository-only Cloudflare Worker reference service under `packages/registry-worker/` (combining immutable R2 manifests, dual `R2ReceiptStore` receipt routes, and SQLite `RegistryCatalogDO` with compare-and-swap catalog epochs), kept outside root npm `workspaces` and excluded from the core `@typicalday/owenflow` tarball while retaining `@cfworker/json-schema` as the sole runtime dependency.
+- Updated the npm release candidate verifier to accept both legacy and current full `VERIFICATION.txt` formats and documented the split-plane registry architecture in `docs/architecture/module-registry.md`.
+
+### 0.1.0-rc.5
+
+- Added persistent content-addressed verification receipts under `@typicalday/owenflow/verification` (`owenflow.verification-identity.v1` and `owenflow.verification-receipt.v1`) with RFC-8785 canonicalization, SHA-256 digesting, domain-separated Ed25519 signing and verification, `MemoryReceiptStore`, and WebCrypto support across Node.js and Cloudflare `workerd`.
+- Added portable remote and composite receipt stores (`HttpReceiptStore` with scoped `fetch` boundary, HTTPS/loopback enforcement, `redirect: 'error'`, and streaming byte caps; structural zero-SDK `R2ReceiptStore`; and local-first/remote-first `CompositeReceiptStore`) with mandatory `RemoteReceiptTrustPolicy`, plus the hardened `0o700`/`0o600` local `FileReceiptStore`.
+- Added per-subject TypeScript AST closure and fail-closed dirty working tree guards, nested `--app <root-rel>` repository scoping, local/remote/composite receipt CLI flags, and additive sanitized `plan.receipts` output in `owenflow-check`.
+- Qualified `HttpReceiptStore`, `R2ReceiptStore`, and `CompositeReceiptStore` on `workerd` from the single packed core tarball and documented the architecture in `docs/architecture/verification-receipts.md`.
+
 ### 0.1.0-rc.4
 
 - Added the `attest-package` job in **Checks** to publish SLSA build provenance attestations for full `main` release artifacts after `checks` and `workerd-smoke` pass, and documented verification with `gh attestation verify`.

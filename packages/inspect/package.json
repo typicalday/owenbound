@@ -1,6 +1,6 @@
 {
   "name": "@typicalday/owenflow-inspect",
-  "version": "0.1.0-rc.5",
+  "version": "0.1.0-rc.6",
   "license": "Apache-2.0",
   "publishConfig": {
     "access": "public",
@@ -21,7 +21,7 @@
   },
   "description": "Local filesystem recordings and a read-only workflow inspector for Owenflow",
   "peerDependencies": {
-    "@typicalday/owenflow": "0.1.0-rc.5"
+    "@typicalday/owenflow": "0.1.0-rc.6"
   },
   "devDependencies": {
     "@typicalday/owenflow": "file:../.."
