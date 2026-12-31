@@ -8,41 +8,43 @@ Verification receipts follow Owenflow's strict pure-core vs. trusted-host separa
 
 ```mermaid
 flowchart TB
-    subgraph Core["Portable Pure Core (src/verification/) — Node & workerd"]
-        Identity["identity.ts — owenflow.verification-identity.v1 & RFC 8785 SHA-256"]
-        Receipt["receipt.ts — owenflow.verification-receipt.v1 & Ed25519 verify"]
-        Store["store.ts — ReceiptStore, RemoteReceiptTrustPolicy, MemoryReceiptStore, WebCrypto"]
-        HttpStore["http-store.ts — HttpReceiptStore (scoped fetch allowlist)"]
-        R2Store["r2-store.ts — structural R2ReceiptStore (zero SDK)"]
-        CompositeStore["composite-store.ts — CompositeReceiptStore (read/write-through)"]
-        Index["index.ts — @typicalday/owenflow/verification exports"]
-    end
+  subgraph Core["Portable Pure Core (src/verification/) — Node & workerd"]
+    Canonical["canonical-json.ts — RFC 8785 canonicalJson & canonicalDigest (SHA-256)"]
+    Identity["identity.ts — owenflow.verification-identity.v1 & RFC 8785 SHA-256"]
+    Receipt["receipt.ts — owenflow.verification-receipt.v1 & Ed25519 verify"]
+    Store["store.ts — ReceiptStore, RemoteReceiptTrustPolicy, MemoryReceiptStore, WebCrypto"]
+    HttpStore["http-store.ts — HttpReceiptStore (scoped fetch allowlist)"]
+    R2Store["r2-store.ts — structural R2ReceiptStore (zero SDK)"]
+    CompositeStore["composite-store.ts — CompositeReceiptStore (read/write-through)"]
+    Index["index.ts — @typicalday/owenflow/verification exports"]
+  end
 
-    subgraph Tooling["Trusted Node CLI & Local Store (tools/*.mjs)"]
-        LocalStore["receipt-store.mjs — node:crypto, 0o700/0o600 FileReceiptStore & remote/composite wiring"]
-        Closure["receipt-closure.mjs — per-subject AST closure, --app scope & dirty guards"]
-        Select["check-selection.mjs — resolveCheckScope, additive plan.receipts & execution"]
-        CLI["check.mjs — owenflow-check CLI flags (--app, remote & local stores)"]
-    end
+  subgraph Tooling["Trusted Node CLI & Local Store (tools/*.mjs)"]
+    LocalStore["receipt-store.mjs — node:crypto, 0o700/0o600 FileReceiptStore & remote/composite wiring"]
+    Closure["receipt-closure.mjs — per-subject AST closure, --app scope & dirty guards"]
+    Select["check-selection.mjs — resolveCheckScope, additive plan.receipts & execution"]
+    CLI["check.mjs — owenflow-check CLI flags (--app, remote & local stores)"]
+  end
 
-    Identity --> Receipt
-    Receipt --> Store
-    Store --> HttpStore
-    Store --> R2Store
-    Store --> CompositeStore
-    HttpStore --> Index
-    R2Store --> Index
-    CompositeStore --> Index
-    LocalStore --> Index
-    Closure --> LocalStore
-    Select --> Closure
-    Select --> LocalStore
-    CLI --> Select
+  Canonical --> Identity
+  Identity --> Receipt
+  Receipt --> Store
+  Store --> HttpStore
+  Store --> R2Store
+  Store --> CompositeStore
+  HttpStore --> Index
+  R2Store --> Index
+  CompositeStore --> Index
+  LocalStore --> Index
+  Closure --> LocalStore
+  Select --> Closure
+  Select --> LocalStore
+  CLI --> Select
 ```
 
 | Layer | Modules | Runtime Target | Responsibility |
 | --- | --- | --- | --- |
-| Pure core & portable stores | `src/verification/{identity,receipt,store,http-store,r2-store,composite-store,index}.ts` | Node.js, `workerd` | Versioned v1 schemas, RFC 8785 canonical JSON digesting, fail-closed Ed25519 verification, `ReceiptStore` / `ReceiptCrypto` / `RemoteReceiptTrustPolicy` contracts, `MemoryReceiptStore`, `HttpReceiptStore`, structural `R2ReceiptStore`, `CompositeReceiptStore`, and WebCrypto adapter. Zero `node:*` imports; `fetch` allowlist in `.dev/runtime-boundaries.mjs` is scoped solely to `src/verification/http-store.ts`. |
+| Pure core & portable stores | `src/verification/{canonical-json,identity,receipt,store,http-store,r2-store,composite-store,index}.ts` | Node.js, `workerd` | Versioned v1 schemas, RFC 8785 `canonicalJson` and shared `canonicalDigest` (SHA-256), fail-closed Ed25519 verification, `ReceiptStore` / `ReceiptCrypto` / `RemoteReceiptTrustPolicy` contracts, `MemoryReceiptStore`, `HttpReceiptStore`, structural `R2ReceiptStore`, `CompositeReceiptStore`, and WebCrypto adapter. Zero `node:*` imports; `fetch` allowlist in `.dev/runtime-boundaries.mjs` is scoped solely to `src/verification/http-store.ts`. |
 | Local & configured stores | `tools/receipt-store.mjs` | Node.js (trusted verification env) | `node:crypto` SHA-256 and Ed25519 key loading/signing/verification, `FileReceiptStore` with `0o700`/`0o600` atomic hard-link writes and immutable `EEXIST` checks, and `createConfiguredReceiptStore` / `readRemoteAuthHeaderFromEnv` for local, remote, and composite CLI wiring. |
 | Subject closure | `tools/receipt-closure.mjs` | Node.js (trusted verification env) | Per-subject TypeScript AST import and `new URL(..., import.meta.url)` closure over handlers, helpers, contracts, declarations, tests, fixtures, policy, configs, lockfiles, and runtime across standalone and `--app <root-rel>` monorepo scopes, plus Git dirty/untracked/symlink guards. |
 | CLI & planner | `tools/check-selection.mjs`, `tools/check.mjs` | Node.js (trusted verification env) | `--app <root-rel>` scoping via `resolveCheckScope` (reusing `tools/step-scope.mjs`), opt-in local/remote/composite receipt CLI flags, additive sanitized `plan.receipts` inside `owenflow.verification-plan.v1`, mandatory lint-first ordering, and post-run cleanliness re-verification before receipt persistence. |
@@ -60,7 +62,7 @@ An identity captures every input that can affect a verification suite's verdict:
 - `policyDigest`: `sha256:<64-hex>` digest of `.owenflow-policy.json`
 - `toolVersion`: version of the verification tool
 
-`identityDigest` is computed as `sha256:` followed by the lowercase hex SHA-256 of the UTF-8 bytes of `canonicalJson(identity)` (RFC 8785 JSON Canonicalization Scheme).
+`identityDigest` is computed as `sha256:` followed by the lowercase hex SHA-256 of the UTF-8 bytes of `canonicalJson(identity)` (RFC 8785 JSON Canonicalization Scheme). `@typicalday/owenflow/verification` also exports this shared RFC 8785 + SHA-256 primitive directly as `canonicalDigest`, which is reused identically across progressive rollout cohort sampling and output comparison ([Progressive Step Rollout](./progressive-rollout.md)), dynamic module verification ([Verified Dynamic Modules](./verified-dynamic-execution.md)), and cross-module registry impact planning (`planRegistryImpact` / `owenflow-registry impact` -> `owenflow.impact-plan.v1` in [Split-Plane Module Registry](./module-registry.md)).
 
 ### `owenflow.verification-receipt.v1`
 
