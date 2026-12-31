@@ -1004,17 +1004,20 @@ async function handlePublish(values, context) {
   const { cwd, env, fetchImpl } = context;
   const backend = buildRegistryBackend(values, context);
   const signKey = values['sign-key'] ? loadEd25519PrivateKey(resolvePath(cwd, values['sign-key'])) : null;
+  const verifyKey = values['verify-key'] ? loadEd25519PublicKey(resolvePath(cwd, values['verify-key'])) : null;
+  const verifyOpts = {
+    crypto: nodeReceiptCrypto,
+    ...(verifyKey ? { publicKey: verifyKey.publicKey } : {}),
+    ...(values['expected-key-id'] ? { expectedKeyId: values['expected-key-id'] } : {}),
+    ...(values['require-signature'] ? { requireSignature: true } : {}),
+  };
   const toolVersion = readPackageVersion();
 
   // Load and validate any attached receipt files first (fail closed before writing anything).
   const attachedReceipts = [];
   for (const receiptFile of values.receipt ?? []) {
     const raw = readJsonFileNoFollow(resolvePath(cwd, receiptFile), 'Verification receipt');
-    const verified = await verifyVerificationReceipt(raw, {
-      crypto: nodeReceiptCrypto,
-      ...(values['verify-key'] ? { publicKey: loadEd25519PublicKey(resolvePath(cwd, values['verify-key'])).publicKey } : {}),
-      ...(values['require-signature'] ? { requireSignature: true } : {}),
-    });
+    const verified = await verifyVerificationReceipt(raw, verifyOpts);
     if (!verified.ok) {
       throw new RegistryIntegrityError(verified.code, `Attached receipt ${receiptFile} failed verification: ${verified.message}`);
     }
@@ -1024,8 +1027,19 @@ async function handlePublish(values, context) {
   let manifest;
   if (values.manifest) {
     const raw = readJsonFileNoFollow(resolvePath(cwd, values.manifest), 'Module manifest');
-    if (raw && typeof raw === 'object' && 'integrity' in raw && !signKey && attachedReceipts.length === 0) {
-      const verified = await verifyModuleManifest(raw, { crypto: nodeReceiptCrypto });
+    const hasMutations = Boolean(
+      signKey ||
+      attachedReceipts.length > 0 ||
+      (values.dep && values.dep.length > 0) ||
+      (values['receipt-digest'] && values['receipt-digest'].length > 0) ||
+      values['module-id'] ||
+      values.revision ||
+      values.kind ||
+      values['content-digest'] ||
+      values['published-at'],
+    );
+    if (raw && typeof raw === 'object' && 'integrity' in raw && !hasMutations) {
+      const verified = await verifyModuleManifest(raw, verifyOpts);
       if (!verified.ok) {
         throw new RegistryIntegrityError(verified.code, `Input manifest failed verification: ${verified.message}`);
       }
@@ -1090,6 +1104,16 @@ async function handlePublish(values, context) {
       ...(signKey ? { signing: { keyId: signKey.keyId, privateKey: signKey.privateKey } } : {}),
     });
   }
+
+  // Enforce manifest verification flags (--verify-key, --expected-key-id, --require-signature) before any write.
+  const prePublishCheck = await verifyModuleManifest(manifest, verifyOpts);
+  if (!prePublishCheck.ok) {
+    throw new RegistryIntegrityError(
+      prePublishCheck.code,
+      `Manifest failed pre-publish verification: ${prePublishCheck.message}`,
+    );
+  }
+  manifest = prePublishCheck.manifest;
 
   // Upload attached receipts if any were provided.
   const uploadedReceipts = [];

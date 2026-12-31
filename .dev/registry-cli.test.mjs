@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  existsSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -28,8 +29,10 @@ import {
   REGISTRY_REUSE_SCHEMA,
   REVERSE_DEP_RESULT_SCHEMA,
   RegistryConflictError,
+  RegistryIntegrityError,
   canonicalJson,
   createFileRegistryStore,
+  createModuleManifest,
   createReleaseCatalogEntryFromManifest,
   decodeModuleManifest,
   extractSha256Hex,
@@ -606,4 +609,117 @@ test('owenflow-registry rejects symlinks, non-HTTPS remote URLs, and runs cleanl
   const badCmd = spawnSync(process.execPath, [cliPath, 'unknown-subcommand'], { encoding: 'utf8' });
   assert.equal(badCmd.status, 1);
   assert.match(badCmd.stderr, /Unknown owenflow-registry command/u);
+});
+
+test('owenflow-registry publish enforces --verify-key, --expected-key-id, and --require-signature before writing any artifact', async (t) => {
+  const scratch = makeTempDir(t);
+  const keyPair = generateEd25519KeyPair();
+  const pubKeyPath = join(scratch, 'verify.pem');
+  writeFileSync(pubKeyPath, keyPair.publicKeyPem, { mode: 0o600 });
+
+  const signedManifest = await createModuleManifest({
+    moduleId: 'domain.signed',
+    revision: '1.0.0',
+    kind: 'step',
+    contentDigest: sha256Digest('signed-module'),
+    publishedAt: '2026-12-31T00:00:00.000Z',
+    provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+    crypto: nodeReceiptCrypto,
+    signing: { keyId: keyPair.keyId, privateKey: keyPair.privateKey },
+  });
+
+  // Alter one base64url character of the Ed25519 signature while keeping integrity.digest intact.
+  const originalSig = signedManifest.signature.value;
+  const replacementChar = originalSig[0] === 'A' ? 'B' : 'A';
+  const tamperedManifest = {
+    ...signedManifest,
+    signature: {
+      ...signedManifest.signature,
+      value: `${replacementChar}${originalSig.slice(1)}`,
+    },
+  };
+  const tamperedPath = join(scratch, 'tampered-manifest.json');
+  writeFileSync(tamperedPath, `${canonicalJson(tamperedManifest)}\n`);
+
+  const validPath = join(scratch, 'valid-manifest.json');
+  writeFileSync(validPath, `${canonicalJson(signedManifest)}\n`);
+
+  const registryDir = join(scratch, 'registry-clean');
+  const outPath = join(scratch, 'out-manifest.json');
+
+  // 1. Subprocess CLI must exit 1 on tampered signature and write zero manifest/catalog/out artifacts.
+  const tamperedRun = spawnSync(
+    process.execPath,
+    [
+      cliPath,
+      'publish',
+      '--manifest', tamperedPath,
+      '--registry-dir', registryDir,
+      '--verify-key', pubKeyPath,
+      '--require-signature',
+      '--out', outPath,
+      '--json',
+    ],
+    { cwd: scratch, encoding: 'utf8' },
+  );
+  assert.equal(tamperedRun.status, 1);
+  assert.match(tamperedRun.stderr, /invalid|signature/iu);
+  assert.equal(existsSync(registryDir), false, 'Registry directory must not be created on rejected publish');
+  assert.equal(existsSync(outPath), false, 'Output manifest must not be written on rejected publish');
+
+  // 2. Wrong --expected-key-id must also reject cleanly before writing anything.
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--manifest', validPath,
+      '--registry-dir', registryDir,
+      '--verify-key', pubKeyPath,
+      '--expected-key-id', 'ed25519:different-key-id',
+      '--require-signature',
+      '--json',
+    ], { cwd: scratch }),
+    (err) => err instanceof RegistryIntegrityError && err.code === 'unknown-key',
+  );
+  assert.equal(existsSync(registryDir), false);
+
+  // 3. Unsigned manifest must fail closed when --require-signature is set.
+  const unsignedManifest = await createModuleManifest({
+    moduleId: 'domain.unsigned',
+    revision: '1.0.0',
+    kind: 'step',
+    contentDigest: sha256Digest('unsigned-module'),
+    publishedAt: '2026-12-31T00:00:00.000Z',
+    provenance: { commit: null, tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+    crypto: nodeReceiptCrypto,
+  });
+  const unsignedPath = join(scratch, 'unsigned-manifest.json');
+  writeFileSync(unsignedPath, `${canonicalJson(unsignedManifest)}\n`);
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--manifest', unsignedPath,
+      '--registry-dir', registryDir,
+      '--verify-key', pubKeyPath,
+      '--require-signature',
+      '--json',
+    ], { cwd: scratch }),
+    (err) => err instanceof RegistryIntegrityError && err.code === 'missing-signature',
+  );
+  assert.equal(existsSync(registryDir), false);
+
+  // 4. Valid signed manifest with matching --verify-key and --expected-key-id publishes cleanly.
+  const okRun = await invokeCli([
+    'publish',
+    '--manifest', validPath,
+    '--registry-dir', registryDir,
+    '--verify-key', pubKeyPath,
+    '--expected-key-id', keyPair.keyId,
+    '--require-signature',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(okRun.exitCode, 0, okRun.stderr);
+  const okData = JSON.parse(okRun.stdout);
+  assert.equal(okData.ok, true);
+  assert.equal(okData.status, 'published');
+  assert.equal(okData.keyId, keyPair.keyId);
 });
