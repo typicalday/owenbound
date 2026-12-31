@@ -123,3 +123,80 @@ test('src/verification is linted as a workerd-compatible layer limited to itself
     [],
   );
 });
+
+test('src/registry is linted as a workerd-compatible layer limited to src/{registry,verification,core}', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const discovered = runtimeBoundaryFiles(root);
+  assert.ok(discovered.includes('src/registry/index.ts'));
+  assert.ok(discovered.includes('src/registry/manifest.ts'));
+  assert.ok(discovered.includes('src/registry/catalog.ts'));
+  assert.ok(discovered.includes('src/registry/reverse-deps.ts'));
+  for (const file of discovered.filter((path) => path.startsWith('src/registry/'))) {
+    assert.deepEqual(runtimeBoundaryFindings(file, readFileSync(join(root, file), 'utf8')), [], file);
+  }
+
+  for (const [file, source] of [
+    ['src/registry/index.ts', 'import { canonicalJson } from "../verification/index.ts";'],
+    ['src/registry/index.ts', 'import type { ReceiptCrypto } from "../verification/index.ts";'],
+    ['src/registry/common.ts', 'import { moduleLabel } from "../core/declaration.ts";'],
+    ['src/registry/manifest.ts', 'import { assertModuleId } from "./common.ts";'],
+    ['src/registry/index.ts', 'export { decodeModuleManifest } from "./manifest.ts";'],
+  ]) assert.deepEqual(runtimeBoundaryFindings(file, source), [], `${file}: ${source}`);
+
+  // Negative controls: node:*, third-party deps, recording/adapters/tools/packages, dynamic loaders, host globals, reverse imports.
+  for (const [file, source] of [
+    ['src/registry/index.ts', 'import { readFile } from "node:fs";'],
+    ['src/registry/index.ts', 'import { createHash } from "node:crypto";'],
+    ['src/registry/manifest.ts', 'import type { Stats } from "node:fs";'],
+    ['src/registry/manifest.ts', 'type Fs = import("node:fs").Stats;'],
+    ['src/registry/index.ts', 'import("node:crypto");'],
+    ['src/registry/index.ts', 'require("node:fs");'],
+    ['src/registry/index.ts', 'import { Validator } from "@cfworker/json-schema";'],
+    ['src/registry/index.ts', 'import { createInvocationRecorder } from "../recording/recorder.ts";'],
+    ['src/registry/index.ts', 'import type { InvocationRecord } from "../recording/types.ts";'],
+    ['src/registry/index.ts', 'import { r2RecordingSink } from "../adapters/r2/index.ts";'],
+    ['src/registry/index.ts', 'import { createFileReceiptStore } from "../../tools/receipt-store.mjs";'],
+    ['src/registry/index.ts', 'import { fileRecordingSink } from "@typicalday/owenflow-inspect/filesystem";'],
+    ['src/registry/index.ts', 'import { canonicalJson } from "src/verification/index.ts";'],
+    ['src/registry/index.ts', 'import { x } from ".hidden-package";'],
+    ['src/registry/index.ts', 'fetch("https://registry.example.test");'],
+    ['src/registry/manifest.ts', 'const env = process.env;'],
+    ['src/registry/catalog.ts', 'console.log("debug");'],
+    ['src/registry/reverse-deps.ts', 'setTimeout(() => {}, 0);'],
+    ['src/registry/reverse-deps.ts', 'new WebSocket("wss://example.test");'],
+    ['src/registry/reverse-deps.ts', 'new XMLHttpRequest();'],
+    ['src/core/workflow.ts', 'import { decodeModuleManifest } from "../registry/index.ts";'],
+    ['src/recording/recorder.ts', 'import { decodeModuleManifest } from "../registry/index.ts";'],
+    ['src/adapters/r2/index.ts', 'import { decodeModuleManifest } from "../../registry/index.ts";'],
+    ['src/verification/index.ts', 'import { decodeModuleManifest } from "../registry/index.ts";'],
+  ]) assert.ok(runtimeBoundaryFindings(file, source).length, `${file}: ${source}`);
+});
+
+test('packages/registry-worker/src is restricted to own src, @typicalday/owenflow/{registry,verification}, and cloudflare:workers', () => {
+  for (const [file, source] of [
+    ['packages/registry-worker/src/index.ts', 'import { DurableObject } from "cloudflare:workers";'],
+    ['packages/registry-worker/src/index.ts', 'import { verifyModuleManifest } from "@typicalday/owenflow/registry";'],
+    ['packages/registry-worker/src/index.ts', 'import { R2ReceiptStore } from "@typicalday/owenflow/verification";'],
+    ['packages/registry-worker/src/index.ts', 'import { RegistryCatalogDO } from "./catalog-do.ts";'],
+    ['packages/registry-worker/src/routes/receipts.ts', 'import type { Env } from "../types.ts";'],
+    ['packages/registry-worker/src/index.ts', 'export default { async fetch(request: Request) { return new Response(request.url); } };'],
+  ]) assert.deepEqual(runtimeBoundaryFindings(file, source), [], `${file}: ${source}`);
+
+  // Negative controls: node:*, direct repo src/*, unapproved owenflow subpaths, inspector, third-party deps, dynamic loaders.
+  for (const [file, source] of [
+    ['packages/registry-worker/src/index.ts', 'import { readFile } from "node:fs";'],
+    ['packages/registry-worker/src/index.ts', 'import { createHash } from "node:crypto";'],
+    ['packages/registry-worker/src/index.ts', 'import { compileWorkflow } from "@typicalday/owenflow";'],
+    ['packages/registry-worker/src/index.ts', 'import { createInvocationRecorder } from "@typicalday/owenflow/recording";'],
+    ['packages/registry-worker/src/index.ts', 'import { r2RecordingSink } from "@typicalday/owenflow/adapters/r2";'],
+    ['packages/registry-worker/src/index.ts', 'import { fileRecordingSink } from "@typicalday/owenflow-inspect/filesystem";'],
+    ['packages/registry-worker/src/index.ts', 'import { Hono } from "hono";'],
+    ['packages/registry-worker/src/index.ts', 'import { Validator } from "@cfworker/json-schema";'],
+    ['packages/registry-worker/src/index.ts', 'import { verifyModuleManifest } from "../../../src/registry/index.ts";'],
+    ['packages/registry-worker/src/index.ts', 'import { helper } from "../test/helper.ts";'],
+    ['packages/registry-worker/src/index.ts', 'import { x } from ".hidden-package";'],
+    ['packages/registry-worker/src/index.ts', 'import("node:crypto");'],
+    ['packages/registry-worker/src/index.ts', 'require("node:fs");'],
+    ['packages/registry-worker/src/index.ts', 'type S = import("node:fs").Stats;'],
+  ]) assert.ok(runtimeBoundaryFindings(file, source).length, `${file}: ${source}`);
+});

@@ -1,0 +1,609 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  createVerificationIdentity,
+  createVerificationReceipt,
+  generateEd25519KeyPair,
+  nodeReceiptCrypto,
+  receiptObjectKey,
+  verifyVerificationReceipt,
+} from '../tools/receipt-store.mjs';
+import {
+  MODULE_MANIFEST_SCHEMA,
+  REGISTRY_REUSE_SCHEMA,
+  REVERSE_DEP_RESULT_SCHEMA,
+  RegistryConflictError,
+  canonicalJson,
+  createFileRegistryStore,
+  createReleaseCatalogEntryFromManifest,
+  decodeModuleManifest,
+  extractSha256Hex,
+  manifestsEquivalentForPut,
+  resolveReverseDependencies,
+  runRegistryCli,
+} from '../tools/registry.mjs';
+
+const repoRoot = fileURLToPath(new URL('../', import.meta.url));
+const cliPath = join(repoRoot, 'tools/registry.mjs');
+
+function sha256Digest(text) {
+  return `sha256:${createHash('sha256').update(text).digest('hex')}`;
+}
+
+function makeTempDir(t, prefix = 'owenflow-registry-cli-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function createSampleSignedReceipt(keyPair, label = 'base') {
+  const identity = createVerificationIdentity({
+    subject: {
+      kind: 'unit',
+      suite: `steps/${label}/run.test.ts`,
+      owner: `steps/${label}/run.ts`,
+    },
+    files: [
+      { path: '.owenflow-policy.json', role: 'policy', digest: sha256Digest('{"steps":[]}') },
+      { path: `steps/${label}/run.ts`, role: 'handler', digest: sha256Digest(`export const ${label} = () => 1;`) },
+    ],
+    runtime: {
+      node: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      owenflowVersion: '0.1.0-rc.5',
+      runnerArgs: ['--test'],
+    },
+    policyDigest: sha256Digest('{"steps":[]}'),
+    toolVersion: '0.1.0-rc.5',
+  });
+  return createVerificationReceipt({
+    identity,
+    verdict: { status: 'passed', exitCode: 0, durationMs: 12, testsRun: 1 },
+    provenance: {
+      recordedAt: '2026-12-31T00:00:00.000Z',
+      commit: 'c'.repeat(40),
+      tool: 'owenflow-check',
+      toolVersion: '0.1.0-rc.5',
+    },
+    crypto: nodeReceiptCrypto,
+    ...(keyPair ? { signing: { keyId: keyPair.keyId, privateKey: keyPair.privateKey } } : {}),
+  });
+}
+
+async function invokeCli(argv, options = {}) {
+  let stdout = '';
+  let stderr = '';
+  const { exitCode, result } = await runRegistryCli(argv, {
+    ...options,
+    writeStdout: (chunk) => { stdout += chunk; },
+    writeStderr: (chunk) => { stderr += chunk; },
+  });
+  return { exitCode, result, stdout, stderr };
+}
+
+test('owenflow-registry local publish, verify, query --reverse-deps, and reuse end-to-end with 0o700/0o600 permissions', async (t) => {
+  const scratch = makeTempDir(t);
+  const registryDir = join(scratch, 'registry');
+  const keyPair = generateEd25519KeyPair();
+  const privKeyPath = join(scratch, 'sign.pem');
+  const pubKeyPath = join(scratch, 'verify.pem');
+  writeFileSync(privKeyPath, keyPair.privateKeyPem, { mode: 0o600 });
+  writeFileSync(pubKeyPath, keyPair.publicKeyPem, { mode: 0o600 });
+
+  const receipt = await createSampleSignedReceipt(keyPair, 'base');
+  const receiptFile = join(scratch, 'receipt.json');
+  writeFileSync(receiptFile, `${canonicalJson(receipt)}\n`);
+
+  // 1. Publish base module with signed manifest + attached signed receipt.
+  const baseOut = join(scratch, 'base-manifest.json');
+  const pubBase = await invokeCli([
+    'publish',
+    '--registry-dir', registryDir,
+    '--module-id', 'domain.base',
+    '--revision', '1.0.0',
+    '--kind', 'step',
+    '--content-digest', sha256Digest('base-src'),
+    '--published-at', '2026-12-31T00:00:00.000Z',
+    '--commit', 'a'.repeat(40),
+    '--sign-key', privKeyPath,
+    '--receipt', receiptFile,
+    '--expected-epoch', '0',
+    '--out', baseOut,
+    '--json',
+  ], { cwd: scratch });
+
+  assert.equal(pubBase.exitCode, 0, pubBase.stderr);
+  const basePayload = JSON.parse(pubBase.stdout);
+  assert.equal(basePayload.ok, true);
+  assert.equal(basePayload.status, 'published');
+  assert.equal(basePayload.epoch, 1);
+  assert.equal(basePayload.signed, true);
+  assert.equal(basePayload.keyId, keyPair.keyId);
+  assert.equal(basePayload.manifest.schema, MODULE_MANIFEST_SCHEMA);
+  assert.deepEqual(basePayload.manifest.receiptDigests, [receipt.identityDigest]);
+  assert.equal(basePayload.receipts[0].status, 'written');
+
+  // Verify private permissions and no leftover temp files.
+  const manifestHex = extractSha256Hex(basePayload.manifestDigest);
+  const manifestFilePath = join(registryDir, 'manifests', 'v1', manifestHex.slice(0, 2), `${manifestHex}.json`);
+  if (process.platform !== 'win32') {
+    assert.equal(lstatSync(registryDir).mode & 0o777, 0o700);
+    assert.equal(lstatSync(manifestFilePath).mode & 0o777, 0o600);
+  }
+  assert.deepEqual(readdirSync(dirname(manifestFilePath)), [`${manifestHex}.json`]);
+
+  // 2. Publish consumer module depending on domain.base@1.0.0.
+  const pubConsumer = await invokeCli([
+    'publish',
+    '--registry-dir', registryDir,
+    '--module-id', 'workflow.checkout',
+    '--revision', '1.0.0',
+    '--kind', 'workflow',
+    '--content-digest', sha256Digest('checkout-src'),
+    '--dep', `domain.base@1.0.0=${basePayload.manifestDigest}`,
+    '--published-at', '2026-12-31T00:01:00.000Z',
+    '--sign-key', privKeyPath,
+    '--expected-epoch', '1',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(pubConsumer.exitCode, 0, pubConsumer.stderr);
+  assert.equal(JSON.parse(pubConsumer.stdout).epoch, 2);
+
+  // 3. CAS epoch conflict and immutable release conflict must fail closed.
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--registry-dir', registryDir,
+      '--module-id', 'domain.other',
+      '--revision', '1.0.0',
+      '--content-digest', sha256Digest('other'),
+      '--published-at', '2026-12-31T00:02:00.000Z',
+      '--expected-epoch', '0',
+    ], { cwd: scratch }),
+    (err) => err instanceof RegistryConflictError && /CAS epoch conflict/u.test(err.message),
+  );
+
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--registry-dir', registryDir,
+      '--module-id', 'domain.base',
+      '--revision', '1.0.0',
+      '--content-digest', sha256Digest('mutated-base-src'),
+      '--published-at', '2026-12-31T00:02:00.000Z',
+      '--sign-key', privKeyPath,
+    ], { cwd: scratch }),
+    (err) => err instanceof RegistryConflictError && /already exists with a different manifestDigest/u.test(err.message),
+  );
+
+  // 4. Verify manifest + referenced receipts.
+  const verifyOk = await invokeCli([
+    'verify',
+    '--registry-dir', registryDir,
+    '--module-id', 'domain.base',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--verify-receipts',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(verifyOk.exitCode, 0, verifyOk.stderr);
+  const verifyData = JSON.parse(verifyOk.stdout);
+  assert.equal(verifyData.ok, true);
+  assert.equal(verifyData.signatureVerified, true);
+  assert.equal(verifyData.receipts.verified.length, 1);
+
+  // Verify with wrong key fails closed (exit 1).
+  const otherKey = generateEd25519KeyPair();
+  const wrongPubPath = join(scratch, 'wrong.pem');
+  writeFileSync(wrongPubPath, otherKey.publicKeyPem);
+  const verifyWrongKey = await invokeCli([
+    'verify',
+    '--manifest', baseOut,
+    '--verify-key', wrongPubPath,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(verifyWrongKey.exitCode, 1);
+  assert.equal(JSON.parse(verifyWrongKey.stdout).code, 'invalid-signature');
+
+  // 5. Query reverse dependencies.
+  const queryRev = await invokeCli([
+    'query',
+    '--registry-dir', registryDir,
+    '--reverse-deps',
+    '--module-id', 'domain.base',
+    '--revision', '1.0.0',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(queryRev.exitCode, 0, queryRev.stderr);
+  const revData = JSON.parse(queryRev.stdout);
+  assert.equal(revData.schema, REVERSE_DEP_RESULT_SCHEMA);
+  assert.equal(revData.ok, true);
+  assert.equal(revData.catalogEpoch, 2);
+  assert.deepEqual(revData.directDependents.map((d) => d.moduleId), ['workflow.checkout']);
+
+  // Query with unknown target fails closed (exit 1).
+  const queryMissing = await invokeCli([
+    'query',
+    '--registry-dir', registryDir,
+    '--reverse-deps',
+    '--module-id', 'does.not.exist',
+    '--revision', '1.0.0',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(queryMissing.exitCode, 1);
+  assert.equal(JSON.parse(queryMissing.stdout).failureCode, 'target-not-found');
+
+  // 6. Reuse verification receipts.
+  const reuseOk = await invokeCli([
+    'reuse',
+    '--registry-dir', registryDir,
+    '--module-id', 'domain.base',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(reuseOk.exitCode, 0, reuseOk.stderr);
+  const reuseData = JSON.parse(reuseOk.stdout);
+  assert.equal(reuseData.schema, REGISTRY_REUSE_SCHEMA);
+  assert.equal(reuseData.eligible, true);
+  assert.equal(reuseData.summary.reused, 1);
+
+  // Reuse for manifest with no receipts fails closed unless --allow-empty.
+  const reuseEmpty = await invokeCli([
+    'reuse',
+    '--registry-dir', registryDir,
+    '--module-id', 'workflow.checkout',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(reuseEmpty.exitCode, 1);
+  assert.equal(JSON.parse(reuseEmpty.stdout).eligible, false);
+});
+
+test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts, reverse-deps, Phase D.2 receipts, and auth secret hygiene', async (t) => {
+  const scratch = makeTempDir(t);
+  const keyPair = generateEd25519KeyPair();
+  const privKeyPath = join(scratch, 'sign.pem');
+  const pubKeyPath = join(scratch, 'verify.pem');
+  writeFileSync(privKeyPath, keyPair.privateKeyPem, { mode: 0o600 });
+  writeFileSync(pubKeyPath, keyPair.publicKeyPem, { mode: 0o600 });
+
+  const secretToken = 'Bearer super-secret-registry-token-do-not-leak';
+  const manifests = new Map();
+  const receipts = new Map();
+  const catalogEntries = [];
+  let epoch = 0;
+  let observedAuthHeaders = 0;
+
+  const server = createServer(async (req, res) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.headers.authorization !== secretToken) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+    observedAuthHeaders += 1;
+
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+
+    // Phase D.2 receipt route: /v1/:aa/:hex.json
+    const receiptMatch = /^\/v1\/([0-9a-f]{2})\/([0-9a-f]{64})\.json$/u.exec(reqUrl.pathname);
+    if (receiptMatch) {
+      const [, aa, hex] = receiptMatch;
+      if (!hex.startsWith(aa)) {
+        res.writeHead(400).end();
+        return;
+      }
+      const key = `sha256:${hex}`;
+      if (req.method === 'PUT') {
+        const parsed = JSON.parse(bodyText);
+        const verified = await verifyVerificationReceipt(parsed, {
+          crypto: nodeReceiptCrypto,
+          publicKey: keyPair.publicKey,
+          expectedIdentityDigest: key,
+        });
+        if (!verified.ok) {
+          res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: verified.code }));
+          return;
+        }
+        if (receipts.has(key)) {
+          res.writeHead(409, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'conflict' }));
+          return;
+        }
+        receipts.set(key, `${canonicalJson(verified.receipt)}\n`);
+        res.writeHead(201).end();
+        return;
+      }
+      if (req.method === 'GET') {
+        const stored = receipts.get(key);
+        if (!stored) {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' }).end(stored);
+        return;
+      }
+    }
+
+    // Manifest route: /v1/manifests/:hex
+    const manifestMatch = /^\/v1\/manifests\/([0-9a-f]{64})$/u.exec(reqUrl.pathname);
+    if (manifestMatch) {
+      const hex = manifestMatch[1];
+      const key = `sha256:${hex}`;
+      if (req.method === 'PUT') {
+        const parsed = decodeModuleManifest(JSON.parse(bodyText));
+        if (parsed.integrity.digest !== key) {
+          res.writeHead(400).end();
+          return;
+        }
+        const existingRaw = manifests.get(key);
+        if (existingRaw !== undefined) {
+          const existing = decodeModuleManifest(JSON.parse(existingRaw));
+          if (!manifestsEquivalentForPut(existing, parsed)) {
+            res.writeHead(409, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'manifest-conflict' }));
+            return;
+          }
+          res.writeHead(200).end();
+          return;
+        }
+        manifests.set(key, `${canonicalJson(parsed)}\n`);
+        res.writeHead(201).end();
+        return;
+      }
+      if (req.method === 'GET') {
+        const stored = manifests.get(key);
+        if (!stored) {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' }).end(stored);
+        return;
+      }
+    }
+
+    // Catalog releases route: /v1/catalog/releases
+    if (reqUrl.pathname === '/v1/catalog/releases') {
+      if (req.method === 'POST') {
+        const payload = JSON.parse(bodyText);
+        if (payload.expectedEpoch !== undefined && payload.expectedEpoch !== epoch) {
+          res.writeHead(409, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'epoch-mismatch', actualEpoch: epoch }));
+          return;
+        }
+        const manifest = decodeModuleManifest(payload.manifest);
+        const existing = catalogEntries.find((e) => e.moduleId === manifest.moduleId && e.revision === manifest.revision);
+        if (existing) {
+          if (existing.manifestDigest !== manifest.integrity.digest) {
+            res.writeHead(409, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'release-conflict' }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ epoch, entry: existing }));
+          return;
+        }
+        epoch += 1;
+        const entry = await createReleaseCatalogEntryFromManifest({
+          manifest,
+          epoch,
+          crypto: nodeReceiptCrypto,
+          signing: { keyId: keyPair.keyId, privateKey: keyPair.privateKey },
+        });
+        catalogEntries.push(entry);
+        res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({ epoch, entry }));
+        return;
+      }
+      if (req.method === 'GET') {
+        const moduleId = reqUrl.searchParams.get('moduleId');
+        const revision = reqUrl.searchParams.get('revision');
+        if (moduleId && revision) {
+          const entry = catalogEntries.find((e) => e.moduleId === moduleId && e.revision === revision) ?? null;
+          if (!entry) {
+            res.writeHead(404).end();
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ epoch, entry }));
+          return;
+        }
+        const filtered = moduleId ? catalogEntries.filter((e) => e.moduleId === moduleId) : catalogEntries;
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ epoch, entries: filtered }));
+        return;
+      }
+    }
+
+    // Reverse deps route: /v1/catalog/reverse-deps
+    if (reqUrl.pathname === '/v1/catalog/reverse-deps' && req.method === 'GET') {
+      const moduleId = reqUrl.searchParams.get('moduleId');
+      const revision = reqUrl.searchParams.get('revision') ?? undefined;
+      const failOnCycle = reqUrl.searchParams.get('failOnCycle') === 'true';
+      const maxDepthParam = reqUrl.searchParams.get('maxDepth');
+      const result = resolveReverseDependencies({
+        entries: catalogEntries,
+        targets: [{ moduleId, ...(revision ? { revision } : {}) }],
+        catalogEpoch: epoch,
+        failOnCycle,
+        ...(maxDepthParam ? { maxDepth: Number.parseInt(maxDepthParam, 10) } : {}),
+      });
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  t.after(() => server.close());
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const env = { ...process.env, OWENFLOW_TEST_REG_AUTH: secretToken };
+
+  const receipt = await createSampleSignedReceipt(keyPair, 'remote');
+  const receiptFile = join(scratch, 'remote-receipt.json');
+  writeFileSync(receiptFile, `${canonicalJson(receipt)}\n`);
+
+  // Publish base + receipt remotely.
+  const pubBase = await invokeCli([
+    'publish',
+    '--registry-url', baseUrl,
+    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--module-id', 'pkg.core',
+    '--revision', '1.0.0',
+    '--content-digest', sha256Digest('core-remote'),
+    '--published-at', '2026-12-31T00:00:00.000Z',
+    '--sign-key', privKeyPath,
+    '--receipt', receiptFile,
+    '--expected-epoch', '0',
+    '--json',
+  ], { cwd: scratch, env });
+  assert.equal(pubBase.exitCode, 0, pubBase.stderr);
+  assert.ok(!pubBase.stdout.includes(secretToken));
+  assert.ok(!pubBase.stderr.includes(secretToken));
+  assert.ok(receipts.has(receipt.identityDigest));
+  assert.ok(receiptObjectKey(receipt.identityDigest).startsWith('v1/'));
+
+  const baseDigest = JSON.parse(pubBase.stdout).manifestDigest;
+
+  // Publish dependent remotely.
+  const pubDep = await invokeCli([
+    'publish',
+    '--registry-url', baseUrl,
+    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--module-id', 'pkg.app',
+    '--revision', '1.0.0',
+    '--kind', 'workflow',
+    '--content-digest', sha256Digest('app-remote'),
+    '--dep', `pkg.core@1.0.0=${baseDigest}`,
+    '--published-at', '2026-12-31T00:01:00.000Z',
+    '--sign-key', privKeyPath,
+    '--expected-epoch', '1',
+    '--json',
+  ], { cwd: scratch, env });
+  assert.equal(pubDep.exitCode, 0, pubDep.stderr);
+
+  // Remote 409 CAS conflict must reject cleanly without leaking auth secret.
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--registry-url', baseUrl,
+      '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+      '--module-id', 'pkg.other',
+      '--revision', '1.0.0',
+      '--content-digest', sha256Digest('other'),
+      '--published-at', '2026-12-31T00:02:00.000Z',
+      '--sign-key', privKeyPath,
+      '--expected-epoch', '0',
+    ], { cwd: scratch, env }),
+    (err) => err instanceof RegistryConflictError && !err.message.includes(secretToken),
+  );
+
+  // Remote verify + verify-receipts.
+  const ver = await invokeCli([
+    'verify',
+    '--registry-url', baseUrl,
+    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--module-id', 'pkg.core',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--verify-receipts',
+    '--json',
+  ], { cwd: scratch, env });
+  assert.equal(ver.exitCode, 0, ver.stderr);
+  assert.equal(JSON.parse(ver.stdout).receipts.verified.length, 1);
+
+  // Remote query reverse-deps.
+  const rev = await invokeCli([
+    'query',
+    '--registry-url', baseUrl,
+    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--reverse-deps',
+    '--module-id', 'pkg.core',
+    '--revision', '1.0.0',
+    '--json',
+  ], { cwd: scratch, env });
+  assert.equal(rev.exitCode, 0, rev.stderr);
+  assert.deepEqual(JSON.parse(rev.stdout).directDependents.map((d) => d.moduleId), ['pkg.app']);
+
+  // Remote reuse via composite store (local backfill + remote HTTP store).
+  const localReceiptCache = join(scratch, 'local-cache');
+  const reuse = await invokeCli([
+    'reuse',
+    '--registry-url', baseUrl,
+    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--receipt-store', localReceiptCache,
+    '--module-id', 'pkg.core',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--json',
+  ], { cwd: scratch, env });
+  assert.equal(reuse.exitCode, 0, reuse.stderr);
+  const reuseJson = JSON.parse(reuse.stdout);
+  assert.equal(reuseJson.eligible, true);
+  assert.equal(reuseJson.storeKind, 'composite');
+  assert.ok(!reuse.stdout.includes(secretToken));
+  assert.ok(observedAuthHeaders >= 6);
+});
+
+test('owenflow-registry rejects symlinks, non-HTTPS remote URLs, and runs cleanly as a subprocess', async (t) => {
+  const scratch = makeTempDir(t);
+  const realKey = join(scratch, 'real.pem');
+  const linkKey = join(scratch, 'link.pem');
+  const keyPair = generateEd25519KeyPair();
+  writeFileSync(realKey, keyPair.privateKeyPem, { mode: 0o600 });
+  symlinkSync(realKey, linkKey);
+
+  // Symlink key rejected.
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--module-id', 'sym.test',
+      '--revision', '1.0.0',
+      '--content-digest', sha256Digest('sym'),
+      '--published-at', '2026-12-31T00:00:00.000Z',
+      '--sign-key', linkKey,
+    ], { cwd: scratch }),
+    /regular file|symlink/iu,
+  );
+
+  // Non-HTTPS non-loopback remote URL rejected.
+  await assert.rejects(
+    () => invokeCli([
+      'query',
+      '--registry-url', 'http://registry.example.test',
+      '--json',
+    ], { cwd: scratch }),
+    /non-HTTPS/u,
+  );
+
+  // Symlink inside FileRegistryStore rejected.
+  const storeDir = join(scratch, 'store-link');
+  const targetDir = join(scratch, 'target');
+  const realStore = createFileRegistryStore(targetDir);
+  assert.equal(realStore.rootDir, targetDir);
+  symlinkSync(targetDir, storeDir);
+  const symlinkStore = createFileRegistryStore(storeDir);
+  await assert.rejects(() => symlinkStore.getCatalog(), /symbolic link/u);
+
+  // Direct Node subprocess execution (--help and invalid command exit 1).
+  const helpOut = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
+  assert.match(helpOut, /Usage: owenflow-registry/u);
+
+  const badCmd = spawnSync(process.execPath, [cliPath, 'unknown-subcommand'], { encoding: 'utf8' });
+  assert.equal(badCmd.status, 1);
+  assert.match(badCmd.stderr, /Unknown owenflow-registry command/u);
+});

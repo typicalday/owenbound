@@ -134,6 +134,49 @@ function assertNoInspectorInRuntime({ manifest, packedFiles, consumerDir, bundle
   }
 }
 
+function assertNoRegistryWorkerInRuntime({ manifest, packedFiles, consumerDir, bundleInputs } = {}) {
+  if (manifest) {
+    assert.equal(manifest.bin?.['owenflow-registry-worker'], undefined, 'Core manifest must not expose registry-worker bin.');
+    assert.equal(manifest.exports?.['./registry-worker'], undefined, 'Core manifest must not export ./registry-worker.');
+    for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+      assert.equal(
+        manifest[field]?.['@typicalday/owenflow-registry-worker'],
+        undefined,
+        `Registry worker package must not appear in runtime ${field}.`,
+      );
+    }
+  }
+  if (packedFiles) {
+    for (const file of packedFiles) {
+      assert.doesNotMatch(
+        file,
+        /(?:^|\/)(?:packages\/registry-worker|registry-worker|wrangler\.toml|wrangler\.jsonc?)(?:\/|$)/u,
+        `Registry worker artifact must not be packed into core tarball: ${file}`,
+      );
+    }
+  }
+  if (consumerDir) {
+    assert.ok(
+      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenflow-registry-worker')),
+      'The core installation included @typicalday/owenflow-registry-worker',
+    );
+    assert.ok(
+      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenflow/packages/registry-worker')),
+      'The core installation included packages/registry-worker',
+    );
+  }
+  if (bundleInputs) {
+    for (const file of bundleInputs) {
+      const normalized = file.replaceAll('\\', '/');
+      assert.doesNotMatch(
+        normalized,
+        /(?:^|\/)(?:packages\/registry-worker|node_modules\/(?:@typicalday\/owenflow-registry-worker|\.pnpm\/@typicalday\+owenflow-registry-worker[^/]*))\//u,
+        `Registry worker module entered core runtime bundle: ${normalized}`,
+      );
+    }
+  }
+}
+
 function resolvePnpm() {
   const direct = spawnSync('pnpm', ['--version'], { encoding: 'utf8' });
   if (direct.status === 0 && direct.stdout.trim()) {
@@ -238,6 +281,7 @@ function installCoreInConsumer({ manager, directory, tarball, pkg, pnpmTool, pnp
     assert.ok(!existsSync(join(directory, 'node_modules', dependency)));
   }
   assertNoInspectorInRuntime({ consumerDir: directory });
+  assertNoRegistryWorkerInRuntime({ consumerDir: directory });
 }
 
 function commitFixture(directory, files) {
@@ -298,6 +342,16 @@ import {
   createWebCryptoReceiptCrypto,
   verifyVerificationReceipt,
 } from '@typicalday/owenflow/verification';
+import {
+  MODULE_MANIFEST_SCHEMA,
+  RELEASE_CATALOG_ENTRY_SCHEMA,
+  REVERSE_DEP_RESULT_SCHEMA,
+  createModuleManifest,
+  createReleaseCatalogEntryFromManifest,
+  resolveReverseDependencies,
+  verifyModuleManifest,
+  verifyReleaseCatalogEntry,
+} from '@typicalday/owenflow/registry';
 import starterWorker from ${JSON.stringify(join(starterDir, 'worker.ts'))};
 
 const probeArtifact = defineArtifact<{ note: string }>('probe.note', {
@@ -469,6 +523,73 @@ export default {
         expectedSchema: VERIFICATION_RECEIPT_SCHEMA,
       });
     }
+    if (request.method === 'GET' && url.pathname === '/registry-check') {
+      const crypto = createWebCryptoReceiptCrypto();
+      const keyPair = await globalThis.crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+      const zeroDigest = \`sha256:\${'0'.repeat(64)}\` as const;
+      const baseManifest = await createModuleManifest({
+        moduleId: 'domain.base',
+        revision: '1.0.0',
+        kind: 'step',
+        contentDigest: zeroDigest,
+        dependencies: [],
+        receiptDigests: [zeroDigest],
+        publishedAt: '2026-12-30T00:00:00.000Z',
+        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+        crypto,
+        signing: { keyId: 'workerd-reg-key', privateKey: keyPair.privateKey },
+      });
+      const consumerManifest = await createModuleManifest({
+        moduleId: 'workflow.consumer',
+        revision: '1.0.0',
+        kind: 'workflow',
+        contentDigest: zeroDigest,
+        dependencies: [{ moduleId: 'domain.base', revision: '1.0.0', manifestDigest: baseManifest.integrity.digest }],
+        receiptDigests: [],
+        publishedAt: '2026-12-30T00:00:00.000Z',
+        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+        crypto,
+        signing: { keyId: 'workerd-reg-key', privateKey: keyPair.privateKey },
+      });
+      const verifiedManifest = await verifyModuleManifest(baseManifest, { crypto, publicKey: keyPair.publicKey });
+      const tamperedManifest = await verifyModuleManifest(
+        { ...baseManifest, revision: '1.0.1' },
+        { crypto, publicKey: keyPair.publicKey },
+      );
+      const baseEntry = await createReleaseCatalogEntryFromManifest({
+        manifest: baseManifest,
+        epoch: 1,
+        crypto,
+        signing: { keyId: 'workerd-reg-key', privateKey: keyPair.privateKey },
+      });
+      const consumerEntry = await createReleaseCatalogEntryFromManifest({
+        manifest: consumerManifest,
+        epoch: 2,
+        crypto,
+        signing: { keyId: 'workerd-reg-key', privateKey: keyPair.privateKey },
+      });
+      const verifiedEntry = await verifyReleaseCatalogEntry(baseEntry, { crypto, publicKey: keyPair.publicKey });
+      const reverseDeps = resolveReverseDependencies({
+        entries: [consumerEntry, baseEntry],
+        targets: [{ moduleId: 'domain.base', revision: '1.0.0' }],
+        catalogEpoch: 2,
+      });
+      return Response.json({
+        ok:
+          baseManifest.schema === MODULE_MANIFEST_SCHEMA &&
+          baseEntry.schema === RELEASE_CATALOG_ENTRY_SCHEMA &&
+          reverseDeps.schema === REVERSE_DEP_RESULT_SCHEMA &&
+          verifiedManifest.ok &&
+          verifiedManifest.signatureVerified &&
+          !tamperedManifest.ok &&
+          tamperedManifest.code === 'manifest-digest-mismatch' &&
+          verifiedEntry.ok &&
+          verifiedEntry.signatureVerified &&
+          reverseDeps.ok &&
+          reverseDeps.directDependents.length === 1 &&
+          reverseDeps.directDependents[0]?.moduleId === 'workflow.consumer',
+      });
+    }
     return starterWorker.fetch(request);
   },
 };
@@ -511,6 +632,10 @@ export default {
     fromInstalled.some((file) => file.endsWith('/dist/src/verification/index.js')),
     `Expected ${manager} workerd bundle to resolve verification entry from installed tarball.`,
   );
+  assert.ok(
+    fromInstalled.some((file) => file.endsWith('/dist/src/registry/index.js')),
+    `Expected ${manager} workerd bundle to resolve registry entry from installed tarball.`,
+  );
   const realWorkerdDir = realpathSync(workerdDir);
   for (const file of resolvedInputs) {
     assert.ok(!isInside(join(realRepo, 'src'), file), `Bundled repository src/ file into ${manager} Worker: ${file}`);
@@ -521,6 +646,7 @@ export default {
     );
   }
   assertNoInspectorInRuntime({ bundleInputs: resolvedInputs });
+  assertNoRegistryWorkerInRuntime({ bundleInputs: resolvedInputs });
 
   // Negative controls: workerd bundling must reject inspector or filesystem adapter imports in the core runtime consumer.
   for (const [label, specifier] of [
@@ -617,6 +743,11 @@ export default {
     if (receiptCheck.status !== 200 || receiptBody.ok !== true || receiptBody.schema !== receiptBody.expectedSchema) {
       throw new Error(\`Portable verification receipt check failed on workerd: HTTP \${receiptCheck.status} \${JSON.stringify(receiptBody)}\`);
     }
+    const registryCheck = await APP.fetch('https://starter.test/registry-check');
+    const registryBody = await registryCheck.json();
+    if (registryCheck.status !== 200 || registryBody.ok !== true) {
+      throw new Error(\`Portable registry check failed on workerd: HTTP \${registryCheck.status} \${JSON.stringify(registryBody)}\`);
+    }
   },
 };
 `);
@@ -688,7 +819,7 @@ try {
       const source = file.slice('dist/'.length).replace(/\.(?:js|d\.ts)$/u, '.ts');
       assert.ok(existsSync(join(root, source)), `Packed build output has no current source: ${file}`);
     }
-    assert.match(file, /^(?:README\.md|LICENSE|package\.json|dist\/src\/(?:core|recording|adapters\/r2|verification)\/.+\.(?:js|d\.ts)|tools\/(?:adapter-isolation|application-isolation|check|check-selection|declaration-isolation|npm-dependency-tree|receipt-closure|receipt-store|test-isolation|policy|step-boundaries|step-dependency-report|step-scope)\.mjs)$/);
+    assert.match(file, /^(?:README\.md|LICENSE|package\.json|dist\/src\/(?:core|recording|adapters\/r2|verification|registry)\/.+\.(?:js|d\.ts)|tools\/(?:adapter-isolation|application-isolation|check|check-selection|declaration-isolation|npm-dependency-tree|receipt-closure|receipt-store|registry|test-isolation|policy|step-boundaries|step-dependency-report|step-scope)\.mjs)$/);
   }
   for (const target of Object.values(pkg.exports)) {
     if (typeof target === 'string') {
@@ -703,18 +834,25 @@ try {
   assert.ok(files.has(pkg.bin['owenflow-policy']));
   assert.equal(pkg.bin['owenflow-check'], 'tools/check.mjs');
   assert.ok(files.has(pkg.bin['owenflow-check']));
+  assert.equal(pkg.bin['owenflow-registry'], 'tools/registry.mjs');
+  assert.ok(files.has(pkg.bin['owenflow-registry']));
   assert.equal(pkg.bin['owenflow-inspect'], undefined);
   assert.equal(pkg.exports['./adapters/filesystem'], undefined);
   assertNoInspectorInRuntime({ manifest, packedFiles: files });
-  for (const module of ['step-dependency-report', 'npm-dependency-tree', 'receipt-store', 'receipt-closure']) {
+  assertNoRegistryWorkerInRuntime({ manifest, packedFiles: files });
+  for (const module of ['step-dependency-report', 'npm-dependency-tree', 'receipt-store', 'receipt-closure', 'registry']) {
     assert.ok(files.has(`tools/${module}.mjs`), `Missing tool module ${module}`);
   }
   for (const module of ['identity', 'receipt', 'store', 'http-store', 'r2-store', 'composite-store', 'index']) {
     assert.ok(files.has(`dist/src/verification/${module}.js`), `Missing dist/src/verification/${module}.js`);
     assert.ok(files.has(`dist/src/verification/${module}.d.ts`), `Missing dist/src/verification/${module}.d.ts`);
   }
+  for (const module of ['common', 'manifest', 'catalog', 'reverse-deps', 'index']) {
+    assert.ok(files.has(`dist/src/registry/${module}.js`), `Missing dist/src/registry/${module}.js`);
+    assert.ok(files.has(`dist/src/registry/${module}.d.ts`), `Missing dist/src/registry/${module}.d.ts`);
+  }
 
-  // Negative controls for inspector-in-runtime guard.
+  // Negative controls for inspector-in-runtime and registry-worker-in-runtime guards.
   assert.throws(
     () => assertNoInspectorInRuntime({
       manifest: { ...manifest, dependencies: { ...manifest.dependencies, '@typicalday/owenflow-inspect': pkg.version } },
@@ -732,6 +870,24 @@ try {
       bundleInputs: ['/tmp/consumer/node_modules/@typicalday/owenflow-inspect/filesystem/store.mjs'],
     }),
     /Inspector module entered runtime bundle/u,
+  );
+  assert.throws(
+    () => assertNoRegistryWorkerInRuntime({
+      manifest: { ...manifest, dependencies: { ...manifest.dependencies, '@typicalday/owenflow-registry-worker': pkg.version } },
+    }),
+    /Registry worker package must not appear in runtime dependencies/u,
+  );
+  assert.throws(
+    () => assertNoRegistryWorkerInRuntime({
+      packedFiles: ['packages/registry-worker/src/index.ts'],
+    }),
+    /Registry worker artifact must not be packed into core tarball/u,
+  );
+  assert.throws(
+    () => assertNoRegistryWorkerInRuntime({
+      bundleInputs: [join(root, 'packages/registry-worker/src/index.ts')],
+    }),
+    /Registry worker module entered core runtime bundle/u,
   );
 
   // Install trusted tooling (TypeScript + @types/node + core tarball) once for consumer checks and fresh dist check.
@@ -841,6 +997,16 @@ import {
   verifyVerificationReceipt,
 } from "@typicalday/owenflow/verification";
 import type { RemoteReceiptTrustPolicy, VerificationSuite } from "@typicalday/owenflow/verification";
+import {
+  MODULE_MANIFEST_SCHEMA,
+  RELEASE_CATALOG_ENTRY_SCHEMA,
+  REVERSE_DEP_RESULT_SCHEMA,
+  createModuleManifest,
+  createReleaseCatalogEntryFromManifest,
+  resolveReverseDependencies,
+  verifyModuleManifest,
+} from "@typicalday/owenflow/registry";
+import type { ModuleManifestV1, ReleaseCatalogEntryV1, ReverseDepResultV1 } from "@typicalday/owenflow/registry";
 import { original, revised } from "./contract.js";
 import { revise } from "./steps/revise.js";
 
@@ -901,6 +1067,28 @@ const verifiedReceipt = await verifyVerificationReceipt(await receiptStore.get(c
   crypto: receiptCrypto,
   expectedIdentityDigest: createdReceipt.identityDigest,
 });
+const moduleManifest: ModuleManifestV1 = await createModuleManifest({
+  moduleId: "quote.revise",
+  revision: "1.0.0",
+  kind: "step",
+  contentDigest: zeroDigest,
+  dependencies: [],
+  receiptDigests: [createdReceipt.identityDigest],
+  publishedAt: "2026-12-30T00:00:00.000Z",
+  provenance: { commit: null, tool: "owenflow-registry", toolVersion: "0.1.0-rc.5" },
+  crypto: receiptCrypto,
+});
+const verifiedManifest = await verifyModuleManifest(moduleManifest, { crypto: receiptCrypto });
+const catalogEntry: ReleaseCatalogEntryV1 = await createReleaseCatalogEntryFromManifest({
+  manifest: moduleManifest,
+  epoch: 1,
+  crypto: receiptCrypto,
+});
+const reverseDeps: ReverseDepResultV1 = resolveReverseDependencies({
+  entries: [catalogEntry],
+  targets: [{ moduleId: "quote.revise", revision: "1.0.0" }],
+  catalogEpoch: 1,
+});
 if (text !== "Owenflow" || describeWorkflow(workflow).steps.length !== 1 ||
     events.length !== 2 || events[0] !== result.trace[0] || events[1] !== result.trace[1] ||
     result.trace[0]?.inputs[0]?.artifactName !== "quote.original" ||
@@ -909,7 +1097,12 @@ if (text !== "Owenflow" || describeWorkflow(workflow).steps.length !== 1 ||
     plan.selected[0]?.id !== "revise-step" ||
     receiptIdentity.schema !== VERIFICATION_IDENTITY_SCHEMA ||
     createdReceipt.schema !== VERIFICATION_RECEIPT_SCHEMA ||
-    !verifiedReceipt.ok) {
+    !verifiedReceipt.ok ||
+    moduleManifest.schema !== MODULE_MANIFEST_SCHEMA ||
+    !verifiedManifest.ok ||
+    catalogEntry.schema !== RELEASE_CATALOG_ENTRY_SCHEMA ||
+    reverseDeps.schema !== REVERSE_DEP_RESULT_SCHEMA ||
+    !reverseDeps.ok) {
   throw new Error("Unexpected output from isolated Owenflow consumer");
 }
 console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: plan.selected[0]?.id }));
@@ -920,6 +1113,12 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
   writeFileSync(join(app, stepPath), valid);
   const policy = join(tools, 'node_modules', '.bin', 'owenflow-policy');
   const check = join(tools, 'node_modules', '.bin', 'owenflow-check');
+  const registryBin = join(app, 'node_modules', '.bin', 'owenflow-registry');
+  assert.match(run(registryBin, ['--help'], app), /Usage: owenflow-registry/u);
+  assert.match(
+    execFileSync(join(pnpmApp, 'node_modules', '.bin', 'owenflow-registry'), ['--help'], { cwd: pnpmApp, encoding: 'utf8' }),
+    /Usage: owenflow-registry/u,
+  );
   const policyArgs = [app, base, stepPath];
   run(policy, policyArgs, tools, 'inherit');
   const withoutTypeScript = spawnSync(process.execPath, [

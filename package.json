@@ -73,6 +73,10 @@
     "./verification": {
       "types": "./dist/src/verification/index.d.ts",
       "default": "./dist/src/verification/index.js"
+    },
+    "./registry": {
+      "types": "./dist/src/registry/index.d.ts",
+      "default": "./dist/src/registry/index.js"
     }
   },
   "files": [
@@ -80,11 +84,13 @@
     "dist/src/recording",
     "dist/src/adapters/r2",
     "dist/src/verification",
+    "dist/src/registry",
     "tools/*.mjs"
   ],
   "bin": {
     "owenflow-policy": "tools/policy.mjs",
-    "owenflow-check": "tools/check.mjs"
+    "owenflow-check": "tools/check.mjs",
+    "owenflow-registry": "tools/registry.mjs"
   },
   "workspaces": [
     "packages/inspect"
