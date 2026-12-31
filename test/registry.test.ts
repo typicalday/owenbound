@@ -220,7 +220,7 @@ test('ModuleManifestV1 fails closed on tampering, domain-prefix omission, wrong 
   );
   assert.deepEqual(missingPrefixResult.ok ? null : missingPrefixResult.code, 'invalid-signature');
 
-  // 5. Unsigned manifest rejected when public key or requireSignature is set
+  // 5. Unsigned manifest rejected when public key, expectedKeyId, or requireSignature is set
   const unsigned: ModuleManifestV1 = await createModuleManifest({
     moduleId: 'step.assess',
     revision: '1.0.0',
@@ -232,6 +232,23 @@ test('ModuleManifestV1 fails closed on tampering, domain-prefix omission, wrong 
   });
   const missingSig = await verifyModuleManifest(unsigned, { crypto: nodeCrypto, publicKey: keyA.publicKey });
   assert.deepEqual(missingSig.ok ? null : missingSig.code, 'missing-signature');
+
+  // 5b. expectedKeyId without publicKey must fail closed for mismatched keyId, unverified key, and unsigned manifests
+  const mismatchKeyIdNoKey = await verifyModuleManifest(manifest, {
+    crypto: nodeCrypto,
+    expectedKeyId: 'different-key',
+  });
+  assert.deepEqual(mismatchKeyIdNoKey.ok ? null : mismatchKeyIdNoKey.code, 'unknown-key');
+  const matchKeyIdNoKey = await verifyModuleManifest(manifest, {
+    crypto: nodeCrypto,
+    expectedKeyId: 'key-a',
+  });
+  assert.deepEqual(matchKeyIdNoKey.ok ? null : matchKeyIdNoKey.code, 'unknown-key');
+  const unsignedExpectedKeyId = await verifyModuleManifest(unsigned, {
+    crypto: nodeCrypto,
+    expectedKeyId: 'key-a',
+  });
+  assert.deepEqual(unsignedExpectedKeyId.ok ? null : unsignedExpectedKeyId.code, 'missing-signature');
 
   // 6. Expected module/digest mismatch
   const wrongModule = await verifyModuleManifest(manifest, {
@@ -324,6 +341,28 @@ test('ReleaseCatalogEntryV1 supports WebCrypto Ed25519 signing, domain separatio
     expectedEpoch: 8,
   });
   assert.deepEqual(wrongEpoch.ok ? null : wrongEpoch.code, 'expected-epoch-mismatch');
+
+  // expectedKeyId without publicKey must fail closed on catalog entries (mismatched keyId, no key, and unsigned).
+  const catalogMismatchKeyIdNoKey = await verifyReleaseCatalogEntry(entry, {
+    crypto: webCrypto,
+    expectedKeyId: 'different-key',
+  });
+  assert.deepEqual(catalogMismatchKeyIdNoKey.ok ? null : catalogMismatchKeyIdNoKey.code, 'unknown-key');
+  const catalogMatchKeyIdNoKey = await verifyReleaseCatalogEntry(entry, {
+    crypto: webCrypto,
+    expectedKeyId: 'web-key-1',
+  });
+  assert.deepEqual(catalogMatchKeyIdNoKey.ok ? null : catalogMatchKeyIdNoKey.code, 'unknown-key');
+  const unsignedEntry = await createReleaseCatalogEntryFromManifest({
+    manifest,
+    epoch: 7,
+    crypto: webCrypto,
+  });
+  const catalogUnsignedExpectedKeyId = await verifyReleaseCatalogEntry(unsignedEntry, {
+    crypto: webCrypto,
+    expectedKeyId: 'web-key-1',
+  });
+  assert.deepEqual(catalogUnsignedExpectedKeyId.ok ? null : catalogUnsignedExpectedKeyId.code, 'missing-signature');
 
   const decoded = decodeReleaseCatalogEntry(JSON.parse(canonicalJson(entry)));
   assert.equal(catalogEntriesEquivalentForPut(entry, decoded), true);

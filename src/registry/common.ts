@@ -371,10 +371,11 @@ export async function verifyRegistrySignature(
   subjectLabel: string,
 ): Promise<SignatureCheckResult> {
   const hasVerificationKey = options.publicKey !== undefined || options.publicKeys !== undefined;
-  const requireSignature = options.requireSignature ?? hasVerificationKey;
+  const hasExpectedKeyId = options.expectedKeyId !== undefined;
+  const requireSignature = options.requireSignature ?? (hasVerificationKey || hasExpectedKeyId);
 
   if (signature === undefined) {
-    if (requireSignature) {
+    if (requireSignature || hasExpectedKeyId) {
       return {
         ok: false,
         code: 'missing-signature',
@@ -382,6 +383,14 @@ export async function verifyRegistrySignature(
       };
     }
     return { ok: true, signed: false, signatureVerified: false };
+  }
+
+  if (hasExpectedKeyId && signature.keyId !== options.expectedKeyId) {
+    return {
+      ok: false,
+      code: 'unknown-key',
+      message: `${subjectLabel} signature keyId ${signature.keyId} does not match expected keyId ${options.expectedKeyId}`,
+    };
   }
 
   if (!requireSignature && !hasVerificationKey) {

@@ -667,7 +667,7 @@ test('owenflow-registry publish enforces --verify-key, --expected-key-id, and --
   assert.equal(existsSync(registryDir), false, 'Registry directory must not be created on rejected publish');
   assert.equal(existsSync(outPath), false, 'Output manifest must not be written on rejected publish');
 
-  // 2. Wrong --expected-key-id must also reject cleanly before writing anything.
+  // 2. Wrong --expected-key-id must reject cleanly both with and without --verify-key before writing anything.
   await assert.rejects(
     () => invokeCli([
       'publish',
@@ -681,6 +681,24 @@ test('owenflow-registry publish enforces --verify-key, --expected-key-id, and --
     (err) => err instanceof RegistryIntegrityError && err.code === 'unknown-key',
   );
   assert.equal(existsSync(registryDir), false);
+
+  const mismatchKeyIdNoVerifyKey = spawnSync(
+    process.execPath,
+    [
+      cliPath,
+      'publish',
+      '--manifest', validPath,
+      '--registry-dir', registryDir,
+      '--expected-key-id', 'ed25519:different-key-id',
+      '--out', outPath,
+      '--json',
+    ],
+    { cwd: scratch, encoding: 'utf8' },
+  );
+  assert.equal(mismatchKeyIdNoVerifyKey.status, 1);
+  assert.match(mismatchKeyIdNoVerifyKey.stderr, /does not match expected keyId/u);
+  assert.equal(existsSync(registryDir), false);
+  assert.equal(existsSync(outPath), false);
 
   // 3. Unsigned manifest must fail closed when --require-signature is set.
   const unsignedManifest = await createModuleManifest({
