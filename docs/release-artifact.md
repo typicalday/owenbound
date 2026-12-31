@@ -63,6 +63,14 @@ test "$published" = "$expected" && test "$next" = '0.1.0-rc.3'
 
 ## Release candidate notes
 
+### 0.1.0-rc.7
+
+- Exported `canonicalDigest` from `@typicalday/owenflow/verification` (and re-exported it from `@typicalday/owenflow/registry`) for shared RFC 8785 + SHA-256 content digesting across Node.js and Cloudflare `workerd`.
+- Added the `workerd`-safe `@typicalday/owenflow/rollout` subpath export (`src/rollout/`) with `createRolloutController` and `wrapStepWithRollout` for progressive `legacy`, `compare`, and `candidate` step rollouts using deterministic `uint32` cohort sampling, `capturedJsonSize`-bounded comparisons, cooperative `AbortSignal.timeout`/`AbortSignal.any` deadlines, and metadata-only telemetry without modifying `src/core/`.
+- Added `@typicalday/owenflow/dynamic` (`src/dynamic/`) for Ed25519 + SHA-256 dynamic module admission (`verifyDynamicModule`), private `WeakMap`-branded immutable `VerifiedModuleBundle` handles, and standard step execution (`createVerifiedDynamicRunner`, `defineVerifiedDynamicStep`), paired with the structural `@typicalday/owenflow/adapters/dynamic-worker` adapter (`src/adapters/dynamic-worker/`, zero `@cloudflare/workers-types` dependency) enforcing fail-closed `globalOutbound: null` egress isolation.
+- Added `planRegistryImpact` (`owenflow.impact-plan.v1`) to `@typicalday/owenflow/registry` and the `owenflow-registry impact` CLI command (`tools/registry.mjs`) to combine transitive reverse-dependency obligations with Ed25519-verified receipt reuse and fail-closed fallback.
+- Retained `@cfworker/json-schema` as the sole runtime dependency, kept `packages/registry-worker/` excluded from the core `@typicalday/owenflow` tarball, extended runtime boundary enforcement and single-tarball `workerd` qualification, and documented the new capabilities in `docs/architecture/progressive-rollout.md`, `docs/architecture/verified-dynamic-execution.md`, and `docs/architecture/module-registry.md`.
+
 ### 0.1.0-rc.6
 
 - Added the portable, `workerd`-safe `@typicalday/owenflow/registry` subpath export (`src/registry/`) with versioned `ModuleManifestV1`, `ReleaseCatalogEntryV1`, and `ReverseDepResultV1` schemas, RFC-8785 and SHA-256 integrity digesting, domain-separated Ed25519 signing and verification, and a deterministic, cycle-safe, fail-closed reverse-dependency resolver.
