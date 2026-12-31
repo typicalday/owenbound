@@ -52,6 +52,7 @@ const registryCore = await import(
 export const {
   DEFAULT_REVERSE_DEP_MAX_DEPTH,
   DEFAULT_REVERSE_DEP_MAX_NODES,
+  IMPACT_PLAN_SCHEMA,
   MODULE_MANIFEST_SCHEMA,
   MODULE_MANIFEST_SIGNATURE_PREFIX,
   RELEASE_CATALOG_ENTRY_SCHEMA,
@@ -65,6 +66,7 @@ export const {
   createModuleManifest,
   createReleaseCatalogEntry,
   createReleaseCatalogEntryFromManifest,
+  decodeImpactPlan,
   decodeModuleManifest,
   decodeReleaseCatalogEntry,
   decodeReverseDepResult,
@@ -73,6 +75,7 @@ export const {
   manifestObjectKey,
   manifestsEquivalentForPut,
   moduleCoordinateKey,
+  planRegistryImpact,
   resolveReverseDependencies,
   verifyModuleManifest,
   verifyReleaseCatalogEntry,
@@ -988,6 +991,7 @@ function usageText() {
     '  verify    Verify a ModuleManifestV1, ReleaseCatalogEntryV1, and optionally referenced verification receipts',
     '  query     Query manifests, catalog releases, or deterministic reverse dependencies (--reverse-deps)',
     '  reuse     Evaluate fail-closed verification receipt reuse for a manifest or identity digest list',
+    '  impact    Plan reverse-dependency verification obligations with signed receipt reuse (owenflow.impact-plan.v1)',
     '',
     'Common options:',
     '  --registry-dir <dir>             Local file-backed registry directory',
@@ -1656,6 +1660,113 @@ async function handleReuse(values, context) {
   return { exitCode: eligible ? 0 : 1, result: output };
 }
 
+async function handleImpact(values, context) {
+  const { cwd, env, fetchImpl } = context;
+  const backend = buildRegistryBackend(values, context);
+  const catalogFile = values.catalog ? resolvePath(cwd, values.catalog) : undefined;
+  const verifyKey = values['verify-key'] ? loadEd25519PublicKey(resolvePath(cwd, values['verify-key'])) : null;
+
+  if (!backend && !catalogFile) {
+    throw new Error('impact requires --registry-dir <dir>, --registry-url <url>, or --catalog <file>');
+  }
+
+  const moduleIds = values['module-id'] ? [values['module-id']] : [];
+  const targetSpecs = [
+    ...(values.target ?? []).map((spec) => {
+      const atIdx = spec.lastIndexOf('@');
+      if (atIdx > 0 && atIdx < spec.length - 1) {
+        return { moduleId: spec.slice(0, atIdx), revision: spec.slice(atIdx + 1) };
+      }
+      return { moduleId: spec };
+    }),
+    ...moduleIds.map((moduleId) => ({
+      moduleId,
+      ...(values.revision ? { revision: values.revision } : {}),
+    })),
+  ];
+  if (targetSpecs.length === 0) {
+    throw new Error('impact requires --module-id <id> (and optional --revision <rev>) or --target <id[@rev]>');
+  }
+
+  let entries;
+  let catalogEpoch = null;
+  let catalogComplete = true;
+
+  if (catalogFile) {
+    const parsed = readJsonFileNoFollow(catalogFile, 'Catalog snapshot');
+    entries = Array.isArray(parsed) ? parsed : parsed.entries;
+    catalogEpoch = typeof parsed?.epoch === 'number' ? parsed.epoch : null;
+    catalogComplete = typeof parsed?.complete === 'boolean' ? parsed.complete : true;
+  } else if (backend.kind === 'local') {
+    const catalog = await backend.store.getCatalog();
+    entries = catalog.entries;
+    catalogEpoch = catalog.epoch;
+  } else {
+    const listed = await backend.client.listReleases();
+    entries = listed.entries;
+    catalogEpoch = listed.epoch;
+  }
+
+  const defaultLocalDir = backend?.kind === 'local' ? backend.store.receiptStore.rootDir : undefined;
+  const canUseDefaultRemoteReceipts =
+    backend?.kind === 'remote' && Boolean(verifyKey || values['allow-unsigned-remote']);
+  const defaultRemoteUrl = canUseDefaultRemoteReceipts ? backend.client.baseUrl : undefined;
+  const hasReceiptStore = Boolean(
+    values['receipt-store'] || values['remote-receipt-store'] || defaultLocalDir || defaultRemoteUrl,
+  );
+  const configuredStore = hasReceiptStore
+    ? buildReceiptStoreForCli(values, { cwd, env, fetchImpl, defaultLocalDir, defaultRemoteUrl })
+    : null;
+
+  const allowUnsigned = Boolean(values['allow-unsigned-remote'] || values['allow-unsigned-receipts']);
+  const requireSignedReceipts = !allowUnsigned;
+  const failOnCycle = values['allow-cycles'] ? false : true;
+  const maxDepth = parsePositiveIntFlag(values['max-depth'], '--max-depth');
+  const maxNodes = parsePositiveIntFlag(values['max-nodes'], '--max-nodes');
+
+  const plan = await planRegistryImpact({
+    entries,
+    targets: targetSpecs,
+    catalogEpoch,
+    catalogComplete,
+    failOnCycle,
+    ...(maxDepth !== undefined ? { maxDepth } : {}),
+    ...(maxNodes !== undefined ? { maxNodes } : {}),
+    ...(values['require-complete-graph'] ? { requireCompleteGraph: true } : {}),
+    ...(values['include-yanked'] ? { includeYanked: true } : {}),
+    ...(configuredStore !== null ? { receiptStore: configuredStore.store } : {}),
+    receiptVerifyOptions: {
+      ...(verifyKey ? { publicKey: verifyKey.publicKey } : {}),
+      ...(values['expected-key-id'] ? { expectedKeyId: values['expected-key-id'] } : {}),
+      requireSignature: requireSignedReceipts,
+    },
+    crypto: nodeReceiptCrypto,
+    requireSignedReceipts,
+    allowEmptyReceipts: Boolean(values['allow-empty']),
+    alwaysVerifyTargets: Boolean(values['always-verify-targets']),
+  });
+
+  if (values.json) {
+    context.writeStdout(`${JSON.stringify(plan, null, 2)}\n`);
+  } else if (plan.ok) {
+    context.writeStdout(
+      `Impact plan (${plan.mode}, epoch=${plan.catalogEpoch ?? 'none'}): ` +
+        `${plan.summary.affectedModules} affected, ${plan.summary.toVerify} to verify, ${plan.summary.reused} reused\n`,
+    );
+    for (const obligation of plan.obligations) {
+      context.writeStdout(
+        `  [${obligation.action}] ${obligation.moduleId}@${obligation.revision} (${obligation.role}, depth=${obligation.depth}) — ${obligation.reasons.join(', ')}\n`,
+      );
+    }
+  } else {
+    context.writeStderr(
+      `Impact plan fell back to full verification (${plan.failureCode ?? 'fallback'}): ${plan.fallbackReasons.join('; ')}\n`,
+    );
+  }
+
+  return { exitCode: plan.ok ? 0 : 1, result: plan };
+}
+
 export async function runRegistryCli(argv, options = {}) {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
@@ -1704,6 +1815,9 @@ export async function runRegistryCli(argv, options = {}) {
       'require-complete-graph': { type: 'boolean' },
       'include-yanked': { type: 'boolean' },
       'allow-empty': { type: 'boolean' },
+      'allow-cycles': { type: 'boolean' },
+      'allow-unsigned-receipts': { type: 'boolean' },
+      'always-verify-targets': { type: 'boolean' },
       json: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -1725,6 +1839,8 @@ export async function runRegistryCli(argv, options = {}) {
       return handleQuery(values, context);
     case 'reuse':
       return handleReuse(values, context);
+    case 'impact':
+      return handleImpact(values, context);
     default:
       throw new Error(`Unknown owenflow-registry command: ${command}`);
   }

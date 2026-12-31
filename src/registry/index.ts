@@ -1,5 +1,6 @@
 export {
   assertSha256Digest,
+  canonicalDigest,
   canonicalJson,
   createWebCryptoReceiptCrypto,
   extractSha256Hex,
@@ -98,3 +99,19 @@ export type {
   ReverseDepTargetQuery,
   ReverseDependentV1,
 } from './reverse-deps.ts';
+
+export {
+  IMPACT_PLAN_SCHEMA,
+  decodeImpactPlan,
+  planRegistryImpact,
+} from './impact.ts';
+export type {
+  ImpactMissingReceiptV1,
+  ImpactObligationAction,
+  ImpactObligationRole,
+  ImpactObligationV1,
+  ImpactPlanSummaryV1,
+  ImpactPlanV1,
+  ImpactReusedReceiptV1,
+  PlanRegistryImpactInput,
+} from './impact.ts';
