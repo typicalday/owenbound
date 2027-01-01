@@ -1,6 +1,6 @@
 {
   "name": "@typicalday/owenbound-inspect",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "Apache-2.0",
   "publishConfig": {
     "access": "public",
@@ -21,7 +21,7 @@
   },
   "description": "Local filesystem recordings and a read-only workflow inspector for Owenbound",
   "peerDependencies": {
-    "@typicalday/owenbound": "0.2.0"
+    "@typicalday/owenbound": "0.3.0"
   },
   "devDependencies": {
     "@typicalday/owenbound": "file:../.."
