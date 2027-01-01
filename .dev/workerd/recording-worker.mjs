@@ -1,4 +1,4 @@
-import { r2RecordingSink } from '@typicalday/owenflow/adapters/r2';
+import { r2RecordingSink } from '@typicalday/owenbound/adapters/r2';
 import normalize from '../../examples/normalize-message/http.ts';
 import { app, createOrderApp } from '../../examples/create-order/hosts/http.ts';
 

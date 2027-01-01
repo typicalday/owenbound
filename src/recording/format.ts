@@ -23,5 +23,5 @@ export function decodeInvocationRecord(value: unknown): InvocationRecord {
   } catch {
     // Persisted input may be invalid JSON data even before schema validation.
   }
-  throw new TypeError("invalid Owenflow invocation record");
+  throw new TypeError("invalid Owenbound invocation record");
 }

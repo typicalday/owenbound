@@ -16,7 +16,7 @@ function route(transform) {
 const direct = route(async (request, signal) => (await normalize({ inputs: { request }, signal })).result);
 const workflow = route(normalizeMessage);
 const cases = [
-  { message: '  Hello    Owenflow  ', expected: { message: 'Hello Owenflow', words: 2 } },
+  { message: '  Hello    Owenbound  ', expected: { message: 'Hello Owenbound', words: 2 } },
   { message: 'Three\twords\u00a0here.', expected: { message: 'Three words here.', words: 3 } },
   { message: '🌊', expected: { message: '🌊', words: 1 } },
 ].map(({ message, expected }) => ({ body: JSON.stringify({ message }), expected }));
@@ -54,7 +54,7 @@ async function sample(round, count) {
       directTimes.push(await measure(direct, index));
     }
   }
-  return { directHono: summarize(directTimes), owenflowHono: summarize(workflowTimes) };
+  return { directHono: summarize(directTimes), owenboundHono: summarize(workflowTimes) };
 }
 
 const requestsPerPath = 1500;

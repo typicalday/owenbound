@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
-import { fileRecordingSink } from '@typicalday/owenflow-inspect/filesystem';
+import { fileRecordingSink } from '@typicalday/owenbound-inspect/filesystem';
 import { capturePolicy } from './capture-profiles.mjs';
 import { runOrderCli } from './cli.ts';
 import { createOrderApp, invocationHeader } from './http.ts';
@@ -76,15 +76,15 @@ async function serve(options, directory, port) {
 async function main([command, ...args]) {
   if (!command || command === '--help') {
     console.log('Usage: npm run --silent inspect:order -- <seed | serve | cli JSON>');
-    console.log('Environment: OWENFLOW_RECORD_DIR, OWENFLOW_CAPTURE (metadata, selected, local-debug), OWENFLOW_ORDER_PORT.');
+    console.log('Environment: OWENBOUND_RECORD_DIR, OWENBOUND_CAPTURE (metadata, selected, local-debug), OWENBOUND_ORDER_PORT.');
     return 0;
   }
   if (!['seed', 'serve', 'cli'].includes(command)) {
     console.error('Expected seed, serve, or cli.');
     return 2;
   }
-  const directory = resolve(process.env.OWENFLOW_RECORD_DIR ?? join(tmpdir(), `owenflow-inspect-order-${process.getuid?.() ?? 'user'}`));
-  const policy = capturePolicy(process.env.OWENFLOW_CAPTURE);
+  const directory = resolve(process.env.OWENBOUND_RECORD_DIR ?? join(tmpdir(), `owenbound-inspect-order-${process.getuid?.() ?? 'user'}`));
+  const policy = capturePolicy(process.env.OWENBOUND_CAPTURE);
   const sink = fileRecordingSink(directory);
   let saveFailed = false;
   const options = {
@@ -104,9 +104,9 @@ async function main([command, ...args]) {
       await seed(options, directory);
       return saveFailed ? 1 : 0;
     case 'serve': {
-      const port = Number(process.env.OWENFLOW_ORDER_PORT ?? 4317);
+      const port = Number(process.env.OWENBOUND_ORDER_PORT ?? 4317);
       if (!Number.isInteger(port) || port < 0 || port > 65535) {
-        console.error('OWENFLOW_ORDER_PORT must be an integer from 0 to 65535.');
+        console.error('OWENBOUND_ORDER_PORT must be an integer from 0 to 65535.');
         return 2;
       }
       await serve(options, directory, port);
@@ -120,7 +120,7 @@ async function main([command, ...args]) {
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
-  if (error?.message?.startsWith('OWENFLOW_CAPTURE')) {
+  if (error?.message?.startsWith('OWENBOUND_CAPTURE')) {
     console.error(error.message);
   } else if (error?.syscall === 'listen' && error.code) {
     console.error(`Could not listen on 127.0.0.1 (${error.code}).`);

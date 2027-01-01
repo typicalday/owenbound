@@ -1,10 +1,10 @@
 # Corporate Contributor License Agreement
 
-**Owenflow — Corporate Copyright Assignment Agreement — Version 1.0**
+**Owenbound — Corporate Copyright Assignment Agreement — Version 1.0**
 
 This Corporate Contributor License Agreement ("Agreement") is for a corporation,
 partnership, or other legal entity (the **"Corporation"**) that wishes to
-contribute to **Owenflow**, a project owned by **Typical Day LLC** ("Typical Day").
+contribute to **Owenbound**, a project owned by **Typical Day LLC** ("Typical Day").
 It applies when an employee's Contributions may be owned by their employer.
 
 An authorized representative of the Corporation must complete and sign this
@@ -17,7 +17,7 @@ A) current.
   with all other entities that control, are controlled by, or are under common
   control with it.
 - **"Contribution"**, **"Copyright"**, **"Material"**, and **"Submit"** have the
-  meanings given in the individual Owenflow CLA.
+  meanings given in the individual Owenbound CLA.
 - **"Designated Employees"** means the employees and agents of the Corporation
   listed in Schedule A, as updated in writing from time to time.
 
@@ -25,7 +25,7 @@ A) current.
 
 The Corporation, on behalf of itself and its Designated Employees, grants to
 Typical Day the same rights, on the same terms, as set out in Sections 2 and 3 of
-the individual Owenflow CLA:
+the individual Owenbound CLA:
 
 - **(a)** assignment of all Copyright in Contributions to Typical Day (Section 2.1);
 - **(b)** a license-back to the Corporation and the contributing employee to use
@@ -56,7 +56,7 @@ already Submitted.
 ## 5. Miscellaneous
 
 Sections 4 (Moral Rights), 6 (Third-Party Materials), 7 (Disclaimer), and 8
-(Miscellaneous) of the individual Owenflow CLA apply to this Agreement, read as if
+(Miscellaneous) of the individual Owenbound CLA apply to this Agreement, read as if
 references to "You" were references to the "Corporation".
 
 ---

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { join, posix, relative, sep } from 'node:path';
 
-export const inventoryPath = '.owenflow-policy.json';
+export const inventoryPath = '.owenbound-policy.json';
 const appPathPattern = /^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*$/u;
 const reservedAppSegments = new Set(['node_modules', 'dist']);
 

@@ -102,8 +102,8 @@ test('ModuleManifestV1 canonicalizes inputs deterministically, computes sharded 
     publishedAt: '2026-12-31T00:00:00.000Z',
     provenance: {
       commit: 'a'.repeat(40),
-      repository: 'typicalday/owenflow',
-      tool: 'owenflow-registry',
+      repository: 'typicalday/owenbound',
+      tool: 'owenbound-registry',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: nodeCrypto,
@@ -121,8 +121,8 @@ test('ModuleManifestV1 canonicalizes inputs deterministically, computes sharded 
     publishedAt: '2026-12-31T00:00:00.000Z',
     provenance: {
       commit: 'a'.repeat(40),
-      repository: 'typicalday/owenflow',
-      tool: 'owenflow-registry',
+      repository: 'typicalday/owenbound',
+      tool: 'owenbound-registry',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: nodeCrypto,
@@ -166,8 +166,8 @@ test('ModuleManifestV1 canonicalizes inputs deterministically, computes sharded 
     publishedAt: '2026-12-31T00:00:00.000Z',
     provenance: {
       commit: 'a'.repeat(40),
-      repository: 'typicalday/owenflow',
-      tool: 'owenflow-registry',
+      repository: 'typicalday/owenbound',
+      tool: 'owenbound-registry',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: nodeCrypto,
@@ -186,7 +186,7 @@ test('ModuleManifestV1 fails closed on tampering, domain-prefix omission, wrong 
     kind: 'step',
     contentDigest: sha256Digest('assess'),
     publishedAt: '2026-12-31T00:00:00.000Z',
-    provenance: { commit: null, tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+    provenance: { commit: null, tool: 'owenbound-registry', toolVersion: '0.1.0-rc.5' },
     crypto: nodeCrypto,
     signing: { keyId: 'key-a', privateKey: keyA.privateKey },
   });
@@ -227,7 +227,7 @@ test('ModuleManifestV1 fails closed on tampering, domain-prefix omission, wrong 
     kind: 'step',
     contentDigest: sha256Digest('assess'),
     publishedAt: '2026-12-31T00:00:00.000Z',
-    provenance: { commit: null, tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+    provenance: { commit: null, tool: 'owenbound-registry', toolVersion: '0.1.0-rc.5' },
     crypto: nodeCrypto,
   });
   const missingSig = await verifyModuleManifest(unsigned, { crypto: nodeCrypto, publicKey: keyA.publicKey });
@@ -273,7 +273,7 @@ test('ModuleManifestV1 fails closed on tampering, domain-prefix omission, wrong 
       kind: 'step',
       contentDigest: sha256Digest('x'),
       publishedAt: '2026-12-31T00:00:00.000Z',
-      provenance: { commit: null, tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+      provenance: { commit: null, tool: 'owenbound-registry', toolVersion: '0.1.0-rc.5' },
       crypto: nodeCrypto,
     }),
     /static module label/u,
@@ -290,7 +290,7 @@ test('ReleaseCatalogEntryV1 supports WebCrypto Ed25519 signing, domain separatio
     kind: 'step',
     contentDigest: sha256Digest('rate-step'),
     publishedAt: '2026-12-31T00:00:00.000Z',
-    provenance: { commit: 'b'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+    provenance: { commit: 'b'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.5' },
     crypto: webCrypto,
     signing: { keyId: 'web-key-1', privateKey: keyPair.privateKey },
   });

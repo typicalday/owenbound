@@ -15,7 +15,7 @@ const handler = 'steps/normalize-message/run.ts';
 const helper = 'steps/normalize-message/text.ts';
 
 function checkout(t, { externalImport = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-dependency-cli-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-dependency-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(example, root, { recursive: true });
   const git = (...args) => execFileSync('git', [
@@ -41,9 +41,9 @@ function checkout(t, { externalImport = false } = {}) {
 
   write('package.json', JSON.stringify({ name: 'dependency-cli-fixture', private: true, type: 'module', dependencies }));
   if (externalImport) {
-    const inventory = JSON.parse(read('.owenflow-policy.json'));
+    const inventory = JSON.parse(read('.owenbound-policy.json'));
     inventory.isolation.steps[0].private = [helper];
-    write('.owenflow-policy.json', JSON.stringify(inventory));
+    write('.owenbound-policy.json', JSON.stringify(inventory));
     write(handler, `import { format } from './text.ts';\n${read(handler).replace("words.join(' ')", "format(words.join(' '))")}`);
     write(helper, "import { formatText } from 'formatter';\nexport const format = (text: string) => formatText(text);\n");
   }
@@ -84,7 +84,7 @@ test('a lockfile change still selects all suites for a policy-compliant applicat
   for (const args of [[], ['--full']]) {
     const { status, stdout, stderr } = check(...args);
     assert.equal(status, 0, stderr);
-    assert.match(stdout, /Owenflow application isolation passed/u);
+    assert.match(stdout, /Owenbound application isolation passed/u);
     assert.match(stdout, /Verification mode: full/u);
     assert.match(stdout, /^Run normalize-message\.test\.ts — full verification$/mu);
     assert.match(stdout, /^Run steps\/normalize-message\/run\.test\.ts — full verification$/mu);
@@ -103,7 +103,7 @@ test('a malformed candidate lockfile reports incomplete coverage while selecting
 });
 
 function embeddedWorkspace(t) {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-embedded-policy-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-embedded-policy-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const app = 'apps/orders';
   const sibling = 'apps/other';
@@ -120,7 +120,7 @@ function embeddedWorkspace(t) {
   const read = (path) => readFileSync(join(root, path), 'utf8');
   write('README.md', '# Monorepo root\n');
   write('package.json', JSON.stringify({ name: 'embedded-monorepo', private: true, type: 'module' }));
-  write(`${legacy}/.owenflow-policy.json`, JSON.stringify({
+  write(`${legacy}/.owenbound-policy.json`, JSON.stringify({
     steps: [{ path: 'steps/revise.ts', contract: 'contract.ts' }],
   }));
   write(`${legacy}/contract.ts`, 'export type ReviseHandler = (args: { inputs: { text: string } }) => { text: string };\n');
@@ -138,12 +138,12 @@ function embeddedWorkspace(t) {
   return { root, app, sibling, legacy, base, git, write, read, runPolicy };
 }
 
-test('owenflow-policy supports trusted --app <root-rel> lint and scope modes while preserving standalone mode', (t) => {
+test('owenbound-policy supports trusted --app <root-rel> lint and scope modes while preserving standalone mode', (t) => {
   const { root, app, legacy, base, write, read, runPolicy } = embeddedWorkspace(t);
 
   const standaloneLint = runPolicy(['lint', join(root, app)]);
   assert.equal(standaloneLint.status, 0, standaloneLint.stderr);
-  assert.match(standaloneLint.stdout, /Owenflow application isolation passed/u);
+  assert.match(standaloneLint.stdout, /Owenbound application isolation passed/u);
 
   for (const args of [
     ['lint', '--app', app, root],
@@ -152,7 +152,7 @@ test('owenflow-policy supports trusted --app <root-rel> lint and scope modes whi
   ]) {
     const embeddedLint = runPolicy(args);
     assert.equal(embeddedLint.status, 0, `${args.join(' ')}: ${embeddedLint.stderr}`);
-    assert.match(embeddedLint.stdout, /Owenflow application isolation passed/u);
+    assert.match(embeddedLint.stdout, /Owenbound application isolation passed/u);
   }
 
   const nonRootLint = runPolicy(['lint', '--app', 'orders', join(root, 'apps')]);
@@ -169,7 +169,7 @@ test('owenflow-policy supports trusted --app <root-rel> lint and scope modes whi
   for (const stepArg of [handler, `${app}/${handler}`]) {
     const scoped = runPolicy(['--app', app, root, base, stepArg]);
     assert.equal(scoped.status, 0, `${stepArg}: ${scoped.stderr}`);
-    assert.match(scoped.stdout, new RegExp(`Owenflow policy passed for ${app}/${handler} against ${base}\\.`, 'u'));
+    assert.match(scoped.stdout, new RegExp(`Owenbound policy passed for ${app}/${handler} against ${base}\\.`, 'u'));
   }
 
   write(`${app}/${handler}`, original);
@@ -187,7 +187,7 @@ test('owenflow-policy supports trusted --app <root-rel> lint and scope modes whi
   assert.match(legacyBlocked.stderr, /Import only approved modules/u);
 });
 
-test('owenflow-policy enforces whole-checkout delta checks with --app so any out-of-scope edit fails', (t) => {
+test('owenbound-policy enforces whole-checkout delta checks with --app so any out-of-scope edit fails', (t) => {
   const { root, app, sibling, base, git, write, read, runPolicy } = embeddedWorkspace(t);
   const original = read(`${app}/${handler}`);
   write(`${app}/${handler}`, `${original}\n// Authorized edit\n`);
@@ -196,7 +196,7 @@ test('owenflow-policy enforces whole-checkout delta checks with --app so any out
     ['root README edit', () => write('README.md', '# Edited root\n'), () => write('README.md', '# Monorepo root\n'), /README\.md/u],
     ['sibling app edit', () => write(`${sibling}/${handler}`, `${original}\n// Sibling\n`), () => write(`${sibling}/${handler}`, original), /apps\/other\/steps\/normalize-message\/run\.ts/u],
     ['same-app contract edit', () => write(`${app}/steps/normalize-message/contract.ts`, `${read(`${app}/steps/normalize-message/contract.ts`)}\n// edit\n`), () => git('checkout', '--', `${app}/steps/normalize-message/contract.ts`), /contract\.ts/u],
-    ['same-app inventory edit', () => write(`${app}/.owenflow-policy.json`, '{}'), () => git('checkout', '--', `${app}/.owenflow-policy.json`), /\.owenflow-policy\.json/u],
+    ['same-app inventory edit', () => write(`${app}/.owenbound-policy.json`, '{}'), () => git('checkout', '--', `${app}/.owenbound-policy.json`), /\.owenbound-policy\.json/u],
   ];
   for (const [label, apply, restore, expected] of cases) {
     apply();
@@ -221,7 +221,7 @@ test('owenflow-policy enforces whole-checkout delta checks with --app so any out
   assert.match(revertedCommit.stderr, /Out-of-scope paths:[\s\S]*README\.md/u);
 });
 
-test('owenflow-policy and step-scope reject symlinks, parent traversal, hidden/untracked files, and missing base', (t) => {
+test('owenbound-policy and step-scope reject symlinks, parent traversal, hidden/untracked files, and missing base', (t) => {
   const { root, app, sibling, base, git, write, read, runPolicy } = embeddedWorkspace(t);
   const original = read(`${app}/${handler}`);
 

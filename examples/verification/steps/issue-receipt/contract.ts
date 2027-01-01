@@ -1,4 +1,4 @@
-import type { Step } from '@typicalday/owenflow/step-api';
+import type { Step } from '@typicalday/owenbound/step-api';
 import { receipt, uploadId } from '../../artifacts.ts';
 
 export const receiptStep = { id: 'issue-receipt', inputs: { uploadId }, outputs: { receipt } };

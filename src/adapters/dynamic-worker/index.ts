@@ -4,8 +4,8 @@ import { DynamicModuleError, readVerifiedModuleBundle } from '../../dynamic/inde
 import type { DynamicExecutionRequest, DynamicModuleExecutor } from '../../dynamic/index.ts';
 import { extractSha256Hex } from '../../verification/index.ts';
 
-export const DYNAMIC_STEP_REQUEST_SCHEMA = 'owenflow.dynamic-step-request.v1' as const;
-export const DYNAMIC_STEP_RESPONSE_SCHEMA = 'owenflow.dynamic-step-response.v1' as const;
+export const DYNAMIC_STEP_REQUEST_SCHEMA = 'owenbound.dynamic-step-request.v1' as const;
+export const DYNAMIC_STEP_RESPONSE_SCHEMA = 'owenbound.dynamic-step-response.v1' as const;
 export const DEFAULT_DYNAMIC_WORKER_COMPATIBILITY_DATE = '2025-06-17' as const;
 export const DEFAULT_DYNAMIC_WORKER_MAX_RESPONSE_BYTES = 1024 * 1024;
 
@@ -77,7 +77,7 @@ export interface DynamicWorkerExecutorOptions {
 
 const COMPATIBILITY_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
 const ISOLATE_PREFIX_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
-const DYNAMIC_INTERNAL_URL = 'https://owenflow.dynamic.internal/execute';
+const DYNAMIC_INTERNAL_URL = 'https://owenbound.dynamic.internal/execute';
 const RESPONSE_KEYS = new Set(['schema', 'ok', 'outputs', 'error']);
 const ERROR_KEYS = new Set(['name', 'message']);
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
@@ -272,7 +272,7 @@ export function createDynamicWorkerExecutor(
     throw new TypeError('entrypoint must be a non-empty string when provided');
   }
   const staticEnv = assertStaticEnv(options.env);
-  const isolateIdPrefix = options.isolateIdPrefix ?? 'owenflow-dynamic';
+  const isolateIdPrefix = options.isolateIdPrefix ?? 'owenbound-dynamic';
   if (typeof isolateIdPrefix !== 'string' || !ISOLATE_PREFIX_PATTERN.test(isolateIdPrefix)) {
     throw new TypeError('isolateIdPrefix must be a static identifier');
   }
@@ -319,9 +319,9 @@ export function createDynamicWorkerExecutor(
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-owenflow-step-id': request.stepId,
-          'x-owenflow-manifest-digest': verified.manifestDigest,
-          'x-owenflow-content-digest': verified.contentDigest,
+          'x-owenbound-step-id': request.stepId,
+          'x-owenbound-manifest-digest': verified.manifestDigest,
+          'x-owenbound-content-digest': verified.contentDigest,
         },
         body: JSON.stringify(wireRequest),
         signal: request.signal,
@@ -372,8 +372,8 @@ export function createDynamicWorkerExecutor(
 }
 
 /**
- * Pure helper for dynamic Worker step modules to speak the `owenflow.dynamic-step-request.v1`
- * / `owenflow.dynamic-step-response.v1` wire envelope cleanly over a Worker `fetch` entrypoint.
+ * Pure helper for dynamic Worker step modules to speak the `owenbound.dynamic-step-request.v1`
+ * / `owenbound.dynamic-step-response.v1` wire envelope cleanly over a Worker `fetch` entrypoint.
  */
 export function createDynamicStepWorkerHandler(
   run: (context: {

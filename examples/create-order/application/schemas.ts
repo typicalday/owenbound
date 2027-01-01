@@ -1,4 +1,4 @@
-import type { JsonSchema } from '@typicalday/owenflow/artifact';
+import type { JsonSchema } from '@typicalday/owenbound/artifact';
 
 export const orderIdSchema = { type: 'string', minLength: 1, maxLength: 64 };
 export const purchaseLimitCentsSchema = { type: 'integer', minimum: 0, maximum: 100_000_750 };

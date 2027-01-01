@@ -37,7 +37,7 @@ async function makeReceipt(label: string, signing?: { keyId: string; privateKey:
       node: 'v22.0.0',
       platform: 'linux',
       arch: 'x64',
-      owenflowVersion: '0.1.0-rc.6',
+      owenboundVersion: '0.1.0-rc.6',
       runnerArgs: ['--test'],
     },
     policyDigest: zeroDigest,
@@ -49,7 +49,7 @@ async function makeReceipt(label: string, signing?: { keyId: string; privateKey:
     provenance: {
       recordedAt: '2026-12-31T00:00:00.000Z',
       commit: 'a'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.6',
     },
     crypto,
@@ -74,7 +74,7 @@ async function makeEntry(params: {
     dependencies: params.dependencies ?? [],
     receiptDigests: params.receiptDigests ?? [],
     publishedAt: '2026-12-31T00:00:00.000Z',
-    provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+    provenance: { commit: 'a'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.6' },
     crypto,
     ...(params.signing !== undefined ? { signing: params.signing } : {}),
   });

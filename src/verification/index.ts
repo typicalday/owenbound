@@ -214,7 +214,7 @@ export function planVerification<Inputs extends ArtifactMap, Outputs extends Art
     try {
       previous = describeWorkflow(baseline.workflow);
     } catch {
-      fullReasons.add('The baseline workflow was not admitted by Owenflow');
+      fullReasons.add('The baseline workflow was not admitted by Owenbound');
     }
   }
   validateSuites(suites, graph, previous);

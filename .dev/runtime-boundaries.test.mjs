@@ -17,7 +17,7 @@ test('the sink can consume the immutable record contract and the core can use th
   assert.deepEqual(runtimeBoundaryFindings('src/adapters/r2/index.ts',
     'import type { RecordingSink } from "../../recording/types.ts";'), []);
   assert.deepEqual(runtimeBoundaryFindings('packages/inspect/filesystem/store.mjs',
-    'import { decodeInvocationRecord } from "@typicalday/owenflow/recording/format";'), []);
+    'import { decodeInvocationRecord } from "@typicalday/owenbound/recording/format";'), []);
   assert.deepEqual(runtimeBoundaryFindings('packages/inspect/server.mjs',
     'import { loadRecording } from "./filesystem/store.mjs";'), []);
   assert.deepEqual(runtimeBoundaryFindings('packages/inspect/cli.mjs',
@@ -53,7 +53,7 @@ test('storage dependencies, loaders and delivery cannot leak across the portable
     ['src/core/workflow.ts', 'export * from "../recording/recorder.ts";'],
     ['src/recording/recorder.ts', 'import { readFile } from "node:fs";'],
     ['src/recording/recorder.ts', 'import("node:fs");'],
-    ['src/recording/recorder.ts', 'import { fileRecordingSink } from "@typicalday/owenflow-inspect/filesystem";'],
+    ['src/recording/recorder.ts', 'import { fileRecordingSink } from "@typicalday/owenbound-inspect/filesystem";'],
     ['src/recording/capture.ts', 'fetch("/recordings");'],
     ['src/adapters/r2/index.ts', 'import { createCapture } from "../../recording/capture.ts";'],
     ['packages/inspect/filesystem/store.mjs', 'import "../cloud/queue.mjs";'],
@@ -93,7 +93,7 @@ test('src/verification is linted as a workerd-compatible layer limited to itself
     ['src/verification/index.ts', 'import type { InvocationRecord } from "../recording/types.ts";'],
     ['src/verification/index.ts', 'import { r2RecordingSink } from "../adapters/r2/index.ts";'],
     ['src/verification/index.ts', 'import { planChecks } from "../../tools/check-selection.mjs";'],
-    ['src/verification/index.ts', 'import { fileRecordingSink } from "@typicalday/owenflow-inspect/filesystem";'],
+    ['src/verification/index.ts', 'import { fileRecordingSink } from "@typicalday/owenbound-inspect/filesystem";'],
     ['src/verification/index.ts', 'import { describeWorkflow } from "src/core/index.ts";'],
     ['src/verification/index.ts', 'import { x } from ".hidden-package";'],
     ['src/verification/index.ts', 'fetch("/verify");'],
@@ -156,7 +156,7 @@ test('src/registry is linted as a workerd-compatible layer limited to src/{regis
     ['src/registry/index.ts', 'import type { InvocationRecord } from "../recording/types.ts";'],
     ['src/registry/index.ts', 'import { r2RecordingSink } from "../adapters/r2/index.ts";'],
     ['src/registry/index.ts', 'import { createFileReceiptStore } from "../../tools/receipt-store.mjs";'],
-    ['src/registry/index.ts', 'import { fileRecordingSink } from "@typicalday/owenflow-inspect/filesystem";'],
+    ['src/registry/index.ts', 'import { fileRecordingSink } from "@typicalday/owenbound-inspect/filesystem";'],
     ['src/registry/index.ts', 'import { canonicalJson } from "src/verification/index.ts";'],
     ['src/registry/index.ts', 'import { x } from ".hidden-package";'],
     ['src/registry/index.ts', 'fetch("https://registry.example.test");'],
@@ -172,24 +172,24 @@ test('src/registry is linted as a workerd-compatible layer limited to src/{regis
   ]) assert.ok(runtimeBoundaryFindings(file, source).length, `${file}: ${source}`);
 });
 
-test('packages/registry-worker/src is restricted to own src, @typicalday/owenflow/{registry,verification}, and cloudflare:workers', () => {
+test('packages/registry-worker/src is restricted to own src, @typicalday/owenbound/{registry,verification}, and cloudflare:workers', () => {
   for (const [file, source] of [
     ['packages/registry-worker/src/index.ts', 'import { DurableObject } from "cloudflare:workers";'],
-    ['packages/registry-worker/src/index.ts', 'import { verifyModuleManifest } from "@typicalday/owenflow/registry";'],
-    ['packages/registry-worker/src/index.ts', 'import { R2ReceiptStore } from "@typicalday/owenflow/verification";'],
+    ['packages/registry-worker/src/index.ts', 'import { verifyModuleManifest } from "@typicalday/owenbound/registry";'],
+    ['packages/registry-worker/src/index.ts', 'import { R2ReceiptStore } from "@typicalday/owenbound/verification";'],
     ['packages/registry-worker/src/index.ts', 'import { RegistryCatalogDO } from "./catalog-do.ts";'],
     ['packages/registry-worker/src/routes/receipts.ts', 'import type { Env } from "../types.ts";'],
     ['packages/registry-worker/src/index.ts', 'export default { async fetch(request: Request) { return new Response(request.url); } };'],
   ]) assert.deepEqual(runtimeBoundaryFindings(file, source), [], `${file}: ${source}`);
 
-  // Negative controls: node:*, direct repo src/*, unapproved owenflow subpaths, inspector, third-party deps, dynamic loaders.
+  // Negative controls: node:*, direct repo src/*, unapproved owenbound subpaths, inspector, third-party deps, dynamic loaders.
   for (const [file, source] of [
     ['packages/registry-worker/src/index.ts', 'import { readFile } from "node:fs";'],
     ['packages/registry-worker/src/index.ts', 'import { createHash } from "node:crypto";'],
-    ['packages/registry-worker/src/index.ts', 'import { compileWorkflow } from "@typicalday/owenflow";'],
-    ['packages/registry-worker/src/index.ts', 'import { createInvocationRecorder } from "@typicalday/owenflow/recording";'],
-    ['packages/registry-worker/src/index.ts', 'import { r2RecordingSink } from "@typicalday/owenflow/adapters/r2";'],
-    ['packages/registry-worker/src/index.ts', 'import { fileRecordingSink } from "@typicalday/owenflow-inspect/filesystem";'],
+    ['packages/registry-worker/src/index.ts', 'import { compileWorkflow } from "@typicalday/owenbound";'],
+    ['packages/registry-worker/src/index.ts', 'import { createInvocationRecorder } from "@typicalday/owenbound/recording";'],
+    ['packages/registry-worker/src/index.ts', 'import { r2RecordingSink } from "@typicalday/owenbound/adapters/r2";'],
+    ['packages/registry-worker/src/index.ts', 'import { fileRecordingSink } from "@typicalday/owenbound-inspect/filesystem";'],
     ['packages/registry-worker/src/index.ts', 'import { Hono } from "hono";'],
     ['packages/registry-worker/src/index.ts', 'import { Validator } from "@cfworker/json-schema";'],
     ['packages/registry-worker/src/index.ts', 'import { verifyModuleManifest } from "../../../src/registry/index.ts";'],

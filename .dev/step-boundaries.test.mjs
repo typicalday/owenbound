@@ -29,7 +29,7 @@ function write(root, file, content) {
 }
 
 function fixture(t, stepSource) {
-  const root = mkdtempSync(join(os.tmpdir(), 'owenflow-policy-'));
+  const root = mkdtempSync(join(os.tmpdir(), 'owenbound-policy-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   write(root, 'src/core/index.ts', '');
   write(root, 'src/core/step-api.ts', '');
@@ -42,11 +42,11 @@ function fixture(t, stepSource) {
 function checkPilot(root) {
   return [
     ...inspectFile(join(root, step), root, {
-      allowedImports: new Set(['../contracts.ts', '@typicalday/owenflow/step-api']),
+      allowedImports: new Set(['../contracts.ts', '@typicalday/owenbound/step-api']),
       step: true,
     }),
     ...inspectFile(join(root, workflow), root, {
-      allowedImports: new Set(['./steps/normalize.ts', '@typicalday/owenflow']),
+      allowedImports: new Set(['./steps/normalize.ts', '@typicalday/owenbound']),
       step: false,
     }),
   ];
@@ -68,10 +68,10 @@ const rejected = [
   ['sibling step import', "import type { other } from './other.ts';", /approved modules/],
   ['raw Node import', "import { readFileSync } from 'node:fs';", /approved modules/],
   ['runtime contract import', "import { messageInput } from '../contracts.ts';", /Use import type/],
-  ['unscoped package import', "import type { Step } from 'owenflow/step-api';", /approved modules/],
-  ['scoped package root in a step', "import type { Step } from '@typicalday/owenflow';", /approved modules/],
-  ['scoped verification import in a step', "import type { VerificationSuite } from '@typicalday/owenflow/verification';", /approved modules/],
-  ['scoped runtime step API import', "import { defineStep } from '@typicalday/owenflow/step-api';", /Use import type/],
+  ['unscoped package import', "import type { Step } from 'owenbound/step-api';", /approved modules/],
+  ['scoped package root in a step', "import type { Step } from '@typicalday/owenbound';", /approved modules/],
+  ['scoped verification import in a step', "import type { VerificationSuite } from '@typicalday/owenbound/verification';", /approved modules/],
+  ['scoped runtime step API import', "import { defineStep } from '@typicalday/owenbound/step-api';", /Use import type/],
   ['path alias', "import type { other } from '@alias';", /approved modules/],
   ['re-export escape', "export { other } from '../contracts.ts';", /re-exports/],
   ['import equals alias', "import raw = require('node:fs');", /import aliases/],
@@ -123,8 +123,8 @@ test('accepts typed local work and a literal const assertion', (t) => {
 });
 
 test('accepts the scoped workflow entry and step API type import', (t) => {
-  const root = fixture(t, `import type { Step } from '@typicalday/owenflow/step-api';\n${validStep}`);
-  write(root, workflow, `import { compileWorkflow } from '@typicalday/owenflow';\n${validWorkflow}`);
+  const root = fixture(t, `import type { Step } from '@typicalday/owenbound/step-api';\n${validStep}`);
+  write(root, workflow, `import { compileWorkflow } from '@typicalday/owenbound';\n${validWorkflow}`);
   assert.deepEqual(checkPilot(root), []);
 });
 
@@ -210,7 +210,7 @@ const manifest = {
 };
 
 const registeredGraph = `
-import { compileWorkflow, StepDefinition } from '@typicalday/owenflow';
+import { compileWorkflow, StepDefinition } from '@typicalday/owenbound';
 import { request, result, observed } from './artifacts.ts';
 import { entry } from './steps/domain/run.ts';
 import { contract } from './steps/domain/contract.ts';
@@ -225,11 +225,11 @@ export const graph = compileWorkflow({
 `;
 
 function appFixture(t) {
-  const root = mkdtempSync(join(os.tmpdir(), 'owenflow-app-lint-'));
+  const root = mkdtempSync(join(os.tmpdir(), 'owenbound-app-lint-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const files = {
     'artifacts.ts': `
-      import { ArtifactDefinition } from '@typicalday/owenflow/artifact';
+      import { ArtifactDefinition } from '@typicalday/owenbound/artifact';
       export type Amount = number;
       const maximum = { type: 'integer', maximum: 300 };
       const schema = { ...maximum, maximum: maximum.maximum * 12, minimum: 0 };
@@ -274,7 +274,7 @@ function appFixture(t) {
       .replace("import { observer } from './steps/observe/run.ts';", '')
       .replace('outputs: { result, observed }', 'outputs: { result }'),
     'run.ts': `
-      import { runWorkflow } from '@typicalday/owenflow';
+      import { runWorkflow } from '@typicalday/owenbound';
       import { graph } from './workflow.ts';
       export async function run(request: unknown) {
         const { outputs } = await runWorkflow(graph, { inputs: { request } });
@@ -284,7 +284,7 @@ function appFixture(t) {
     'workflow.test.ts': `
       import assert from 'node:assert/strict';
       import { test } from 'node:test';
-      import { runWorkflow } from '@typicalday/owenflow';
+      import { runWorkflow } from '@typicalday/owenbound';
       import { graph } from './second.ts';
       import { run } from './run.ts';
       test('both workflows', async () => {
@@ -296,7 +296,7 @@ function appFixture(t) {
       import { graph } from './workflow.ts';
       export const entries = [graph];
     `,
-    '.owenflow-policy.json': JSON.stringify(manifest),
+    '.owenbound-policy.json': JSON.stringify(manifest),
   };
   for (const [file, content] of Object.entries(files)) write(root, file, content);
   return { root, files };
@@ -313,11 +313,11 @@ test('application linter enforces host enrollment and the approved host imports'
   approval.isolation.hosts = [{
     path: 'hosts/http.ts',
     imports: ['../run.ts', '../steps/domain/run.ts'],
-    typeImports: ['@typicalday/owenflow/recording'],
+    typeImports: ['@typicalday/owenbound/recording'],
   }];
   const host = `
     import { run } from '../run.ts';
-    import type { InvocationOutcome } from '@typicalday/owenflow/recording';
+    import type { InvocationOutcome } from '@typicalday/owenbound/recording';
     export const execute = run;
   `;
   write(root, 'hosts/http.ts', host);
@@ -325,13 +325,13 @@ test('application linter enforces host enrollment and the approved host imports'
   assert.deepEqual(lintApplication(root, { inventory: approval }), []);
   write(root, 'hosts/http.ts', `
     ${host}
-    import { fileRecordingSink } from '@typicalday/owenflow-inspect/filesystem';
-    import { createInvocationRecorder } from '@typicalday/owenflow/recording';
+    import { fileRecordingSink } from '@typicalday/owenbound-inspect/filesystem';
+    import { createInvocationRecorder } from '@typicalday/owenbound/recording';
     import { entry } from '../steps/domain/run.ts';
     await import('../run.ts');
   `);
   const hostFindings = lintApplication(root, { inventory: approval });
-  for (const specifier of ['@typicalday/owenflow-inspect/filesystem', '@typicalday/owenflow/recording', '../steps/domain/run.ts']) {
+  for (const specifier of ['@typicalday/owenbound-inspect/filesystem', '@typicalday/owenbound/recording', '../steps/domain/run.ts']) {
     assert.ok(hostFindings
       .some((finding) => finding.includes(`Import only approved modules for host: ${specifier}.`)), specifier);
   }
@@ -414,10 +414,10 @@ test('application linter rejects executable sources that were added outside the 
 });
 
 test('application linter detects a missing inventory for any direct example app', (t) => {
-  const root = mkdtempSync(join(os.tmpdir(), 'owenflow-app-tree-'));
+  const root = mkdtempSync(join(os.tmpdir(), 'owenbound-app-tree-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   write(root, 'examples/unenrolled/workflow.ts', registeredGraph);
-  assert.match(checkStepBoundaries(root).join('\n'), /examples\/unenrolled\/.owenflow-policy.json:/u);
+  assert.match(checkStepBoundaries(root).join('\n'), /examples\/unenrolled\/.owenbound-policy.json:/u);
 });
 
 test('application linter requires exclusive enrollment of units and workflow acceptance', (t) => {
@@ -494,7 +494,7 @@ test('application linter requires acceptance enrollment for all reachable graphs
   approval.isolation.workflows[1].acceptance = ['second.test.ts'];
   write(root, 'second.test.ts', `
     import { test } from 'node:test';
-    import { runWorkflow } from '@typicalday/owenflow';
+    import { runWorkflow } from '@typicalday/owenbound';
     import { graph } from './second.ts';
     test('second workflow', () => runWorkflow(graph, { inputs: { request: 2 } }));
   `);
@@ -648,7 +648,7 @@ test('application linter closes verification and host bypasses while accepting v
   `;
   const validVerification = `
     import { fileURLToPath } from 'node:url';
-    import { planVerification } from '@typicalday/owenflow/verification';
+    import { planVerification } from '@typicalday/owenbound/verification';
     import { graph } from './workflow.ts';
     export const driverPath = fileURLToPath(import.meta.url);
     export const targets = [graph, planVerification];
@@ -701,7 +701,7 @@ test('application linter closes verification and host bypasses while accepting v
 test('application linter restores describeWorkflow in frameworkExports with proper role boundaries', (t) => {
   const { root, files } = appFixture(t);
   write(root, 'run.ts', `
-    import { describeWorkflow, runWorkflow } from '@typicalday/owenflow';
+    import { describeWorkflow, runWorkflow } from '@typicalday/owenbound';
     import { graph } from './workflow.ts';
     export function describe() { return describeWorkflow(graph); }
     export async function run(request: unknown) {
@@ -712,7 +712,7 @@ test('application linter restores describeWorkflow in frameworkExports with prop
   write(root, 'workflow.test.ts', `
     import assert from 'node:assert/strict';
     import { test } from 'node:test';
-    import { describeWorkflow, runWorkflow } from '@typicalday/owenflow';
+    import { describeWorkflow, runWorkflow } from '@typicalday/owenbound';
     import { graph } from './second.ts';
     import { describe, run } from './run.ts';
     test('describes and runs', async () => {
@@ -724,8 +724,8 @@ test('application linter restores describeWorkflow in frameworkExports with prop
   `);
   assert.deepEqual(lintApplication(root), []);
 
-  write(root, 'artifacts.ts', `import { describeWorkflow } from '@typicalday/owenflow';\n${files['artifacts.ts']}`);
-  assert.match(lintApplication(root).join('\n'), /declaration: @typicalday\/owenflow/u);
+  write(root, 'artifacts.ts', `import { describeWorkflow } from '@typicalday/owenbound';\n${files['artifacts.ts']}`);
+  assert.match(lintApplication(root).join('\n'), /declaration: @typicalday\/owenbound/u);
 });
 
 test('application linter accepts single-node graph unit tests and rejects multi-node or fake step graphs', (t) => {
@@ -733,7 +733,7 @@ test('application linter accepts single-node graph unit tests and rejects multi-
   write(root, 'steps/domain/run.test.ts', `
     import assert from 'node:assert/strict';
     import { test } from 'node:test';
-    import { compileWorkflow, describeWorkflow, runWorkflow, StepDefinition, WorkflowRunError } from '@typicalday/owenflow';
+    import { compileWorkflow, describeWorkflow, runWorkflow, StepDefinition, WorkflowRunError } from '@typicalday/owenbound';
     import { contract } from './contract.ts';
     import { entry } from './run.ts';
 
@@ -752,10 +752,10 @@ test('application linter accepts single-node graph unit tests and rejects multi-
   `);
   assert.deepEqual(lintApplication(root), []);
 
-  // Also accept defineStep from @typicalday/owenflow/step-api, explicit artifacts, Map, safe numeric indexing, and unit support factory.
+  // Also accept defineStep from @typicalday/owenbound/step-api, explicit artifacts, Map, safe numeric indexing, and unit support factory.
   write(root, 'steps/domain/fixture.ts', `
-    import { compileWorkflow } from '@typicalday/owenflow';
-    import { defineStep } from '@typicalday/owenflow/step-api';
+    import { compileWorkflow } from '@typicalday/owenbound';
+    import { defineStep } from '@typicalday/owenbound/step-api';
     import { request, result } from '../../artifacts.ts';
     import { contract } from './contract.ts';
     import { entry } from './run.ts';
@@ -777,7 +777,7 @@ test('application linter accepts single-node graph unit tests and rejects multi-
   write(root, 'steps/domain/run.test.ts', `
     import assert from 'node:assert/strict';
     import { test } from 'node:test';
-    import { runWorkflow } from '@typicalday/owenflow';
+    import { runWorkflow } from '@typicalday/owenbound';
     import { buildGraph, singleGraph } from './fixture.ts';
 
     test('runs single-node graph from support', async () => {
@@ -797,7 +797,7 @@ test('application linter accepts single-node graph unit tests and rejects multi-
   const unitRejections = [
     ['multi-node graph', `
       import { test } from 'node:test';
-      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenflow';
+      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenbound';
       import { contract } from './contract.ts';
       import { entry } from './run.ts';
       const step = new StepDefinition({ ...contract, run: entry });
@@ -806,14 +806,14 @@ test('application linter accepts single-node graph unit tests and rejects multi-
     `, /single-node workflow/],
     ['zero-node graph', `
       import { test } from 'node:test';
-      import { compileWorkflow, runWorkflow } from '@typicalday/owenflow';
+      import { compileWorkflow, runWorkflow } from '@typicalday/owenbound';
       import { contract } from './contract.ts';
       const workflow = compileWorkflow({ inputs: contract.inputs, steps: [], outputs: contract.outputs });
       test('empty', () => runWorkflow(workflow, { inputs: { request: 1 } }));
     `, /single-node workflow/],
     ['inline stub handler', `
       import { test } from 'node:test';
-      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenflow';
+      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenbound';
       import { contract } from './contract.ts';
       const workflow = compileWorkflow({
         inputs: contract.inputs,
@@ -824,7 +824,7 @@ test('application linter accepts single-node graph unit tests and rejects multi-
     `, /owning step handler/],
     ['wrong contract', `
       import { test } from 'node:test';
-      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenflow';
+      import { compileWorkflow, runWorkflow, StepDefinition } from '@typicalday/owenbound';
       import { observerContract } from '../observe/contract.ts';
       import { entry } from './run.ts';
       const workflow = compileWorkflow({
@@ -836,7 +836,7 @@ test('application linter accepts single-node graph unit tests and rejects multi-
     `, /owning step handler/],
     ['compiled and described without running', `
       import { test } from 'node:test';
-      import { compileWorkflow, describeWorkflow, StepDefinition } from '@typicalday/owenflow';
+      import { compileWorkflow, describeWorkflow, StepDefinition } from '@typicalday/owenbound';
       import { contract } from './contract.ts';
       import { entry } from './run.ts';
       const workflow = compileWorkflow({
@@ -848,22 +848,22 @@ test('application linter accepts single-node graph unit tests and rejects multi-
     `, /directly call its approved handler/],
     ['running a fake non-compiled graph', `
       import { test } from 'node:test';
-      import { runWorkflow } from '@typicalday/owenflow';
+      import { runWorkflow } from '@typicalday/owenbound';
       const fake = {};
       test('fake graph', () => runWorkflow(fake, { inputs: { request: 1 } }));
     `, /Run only a single-node workflow/],
     ['aliasing compileWorkflow', `
       import { test } from 'node:test';
-      import { compileWorkflow } from '@typicalday/owenflow';
+      import { compileWorkflow } from '@typicalday/owenbound';
       const build = compileWorkflow;
       test('alias', () => build({}));
     `, /Call compileWorkflow directly/],
     ['runtime ArtifactDefinition in unit', `
       import { test } from 'node:test';
-      import { ArtifactDefinition } from '@typicalday/owenflow/artifact';
+      import { ArtifactDefinition } from '@typicalday/owenbound/artifact';
       import { entry } from './run.ts';
       test('fake artifact', () => [ArtifactDefinition, entry({ inputs: { request: 1 }, signal: new AbortController().signal })]);
-    `, /unit: @typicalday\/owenflow\/artifact/],
+    `, /unit: @typicalday\/owenbound\/artifact/],
   ];
   for (const [name, source, evidence] of unitRejections) {
     write(root, 'steps/domain/fixture.ts', files['steps/domain/fixture.ts']);
@@ -879,7 +879,7 @@ test('application linter supports Worker and library adapter profiles while reje
   approval.isolation.adapters = ['run.ts', 'worker.ts', 'named-worker.ts'];
 
   write(root, 'run.ts', `
-    import { describeWorkflow, runWorkflow } from '@typicalday/owenflow';
+    import { describeWorkflow, runWorkflow } from '@typicalday/owenbound';
     import { graph } from './workflow.ts';
 
     export const run = async (request: unknown, signal?: AbortSignal) => {
@@ -903,7 +903,7 @@ test('application linter supports Worker and library adapter profiles while reje
   `);
 
   write(root, 'worker.ts', `
-    import { WorkflowRunError } from '@typicalday/owenflow';
+    import { WorkflowRunError } from '@typicalday/owenbound';
     import { run } from './run.ts';
 
     export default {
@@ -1018,7 +1018,7 @@ test('application linter supports Worker and library adapter profiles while reje
       };
     `, /Do not shadow the transport intrinsics/],
     ['fabricated decision field in library adapter', 'run.ts', `
-      import { runWorkflow } from '@typicalday/owenflow';
+      import { runWorkflow } from '@typicalday/owenbound';
       import { graph } from './workflow.ts';
       export const run = async (request: unknown) => {
         const { outputs } = await runWorkflow(graph, { inputs: { request } });
@@ -1026,13 +1026,13 @@ test('application linter supports Worker and library adapter profiles while reje
       };
     `, /Use transport operations/],
     ['describeWorkflow on non-workflow', 'run.ts', `
-      import { describeWorkflow } from '@typicalday/owenflow';
+      import { describeWorkflow } from '@typicalday/owenbound';
       export const describe = (other: unknown) => describeWorkflow(other);
     `, /Use transport operations/],
   ];
   for (const [name, path, source, evidence] of workerRejections) {
     const validRun = `
-      import { runWorkflow } from '@typicalday/owenflow';
+      import { runWorkflow } from '@typicalday/owenbound';
       import { graph } from './workflow.ts';
       export const run = async (request: unknown) => {
         const { outputs } = await runWorkflow(graph, { inputs: { request } });
@@ -1055,32 +1055,32 @@ test('application linter supports Worker and library adapter profiles while reje
 
 test('application linter permits Phase E framework subpaths in acceptance/integration/verification and rejects them in isolated roles', (t) => {
   const subpaths = [
-    '@typicalday/owenflow/rollout',
-    '@typicalday/owenflow/dynamic',
-    '@typicalday/owenflow/adapters/dynamic-worker',
-    '@typicalday/owenflow/registry',
+    '@typicalday/owenbound/rollout',
+    '@typicalday/owenbound/dynamic',
+    '@typicalday/owenbound/adapters/dynamic-worker',
+    '@typicalday/owenbound/registry',
   ];
 
   // Positive: acceptance, integration, and verification suites can import Phase E subpaths.
   {
     const { root, files } = appFixture(t);
-    const approval = JSON.parse(files['.owenflow-policy.json']);
+    const approval = JSON.parse(files['.owenbound-policy.json']);
     approval.isolation.workflows[0].integration = ['tests/phase-e.integration.test.ts'];
     approval.isolation.verification = [...(approval.isolation.verification ?? []), 'verification/phase-e.verify.mjs'];
     write(
       root,
       'workflow.test.ts',
-      `import { createRolloutController } from '@typicalday/owenflow/rollout';\n${files['workflow.test.ts']}\nvoid createRolloutController;`,
+      `import { createRolloutController } from '@typicalday/owenbound/rollout';\n${files['workflow.test.ts']}\nvoid createRolloutController;`,
     );
     write(
       root,
       'tests/phase-e.integration.test.ts',
-      `import { test } from 'node:test';\nimport { graph } from '../workflow.ts';\nimport { verifyDynamicModule } from '@typicalday/owenflow/dynamic';\nimport { createDynamicWorkerExecutor } from '@typicalday/owenflow/adapters/dynamic-worker';\ntest('uses phase e', () => { void graph; void verifyDynamicModule; void createDynamicWorkerExecutor; });`,
+      `import { test } from 'node:test';\nimport { graph } from '../workflow.ts';\nimport { verifyDynamicModule } from '@typicalday/owenbound/dynamic';\nimport { createDynamicWorkerExecutor } from '@typicalday/owenbound/adapters/dynamic-worker';\ntest('uses phase e', () => { void graph; void verifyDynamicModule; void createDynamicWorkerExecutor; });`,
     );
     write(
       root,
       'verification/phase-e.verify.mjs',
-      `import { planRegistryImpact } from '@typicalday/owenflow/registry';\nvoid planRegistryImpact;`,
+      `import { planRegistryImpact } from '@typicalday/owenbound/registry';\nvoid planRegistryImpact;`,
     );
     assert.deepEqual(lintApplication(root, { inventory: approval }), []);
   }

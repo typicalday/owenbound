@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Owenflow invocation record v1",
+  "title": "Owenbound invocation record v1",
   "type": "object",
   "properties": {
     "schemaVersion": {"const": 1},

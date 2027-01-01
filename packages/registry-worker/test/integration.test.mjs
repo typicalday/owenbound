@@ -14,7 +14,7 @@ import {
   createWebCryptoReceiptCrypto,
   extractSha256Hex,
   receiptObjectKey,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 import worker, {
   MODULE_MANIFEST_SCHEMA,
   REVERSE_DEPS_SCHEMA,
@@ -210,7 +210,7 @@ async function makeSignedReceipt(signer, options = {}) {
       node: 'v22.23.3',
       platform: 'darwin',
       arch: 'arm64',
-      owenflowVersion: '0.1.0-rc.5',
+      owenboundVersion: '0.1.0-rc.5',
       runnerArgs: ['--test'],
     },
     policyDigest: `sha256:${'3'.repeat(64)}`,
@@ -228,7 +228,7 @@ async function makeSignedReceipt(signer, options = {}) {
     provenance: {
       recordedAt: options.recordedAt ?? '2026-12-31T12:00:00Z',
       commit: 'a'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: webCrypto,
@@ -240,7 +240,7 @@ test('wrangler.toml defines production-safe bindings and worker src/ has zero fo
   const wranglerPath = join(pkgRoot, 'wrangler.toml');
   assert.ok(existsSync(wranglerPath), 'Expected packages/registry-worker/wrangler.toml');
   const toml = readFileSync(wranglerPath, 'utf8');
-  assert.match(toml, /^\s*name\s*=\s*"owenflow-registry-worker"\s*$/mu);
+  assert.match(toml, /^\s*name\s*=\s*"owenbound-registry-worker"\s*$/mu);
   assert.match(toml, /^\s*main\s*=\s*"src\/index\.ts"\s*$/mu);
   assert.match(toml, /^\s*workers_dev\s*=\s*false\s*$/mu);
   assert.match(toml, /\[\[r2_buckets\]\][\s\S]*?binding\s*=\s*"REGISTRY_BUCKET"/mu);
@@ -258,7 +258,7 @@ test('wrangler.toml defines production-safe bindings and worker src/ has zero fo
     assert.doesNotMatch(text, /\b(require|eval|Function)\s*\(/u, `${rel} must not use dynamic loaders`);
     for (const match of text.matchAll(/(?:import|export)\s+[^'"]*?from\s+['"]([^'"]+)['"]/gu)) {
       const specifier = match[1];
-      const allowed = specifier.startsWith('./') || specifier === '@typicalday/owenflow/verification';
+      const allowed = specifier.startsWith('./') || specifier === '@typicalday/owenbound/verification';
       assert.ok(allowed, `${rel} imports unapproved specifier ${specifier}`);
     }
   }

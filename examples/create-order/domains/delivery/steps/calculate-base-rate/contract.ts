@@ -1,4 +1,4 @@
-import type { Step } from '@typicalday/owenflow/step-api';
+import type { Step } from '@typicalday/owenbound/step-api';
 import { baseRate, shipping } from '../../artifacts.ts';
 
 export const calculateBaseRateContract = {

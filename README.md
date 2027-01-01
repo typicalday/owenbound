@@ -1,6 +1,6 @@
-# Owenflow
+# Owenbound
 
-Owenflow builds in-process TypeScript workflows from isolated steps. A workflow imports the steps it needs. Each step declares its input and output artifacts. The engine starts a step when its inputs are ready, validates what it publishes, and records which other steps received that value.
+Owenbound builds in-process TypeScript workflows from isolated steps. A workflow imports the steps it needs. Each step declares its input and output artifacts. The engine starts a step when its inputs are ready, validates what it publishes, and records which other steps received that value.
 
 ## Follow an order
 
@@ -44,7 +44,7 @@ Open an order that returned HTTP 409 and follow its receipt back to the calculat
 
 A step has a protected contract, a private implementation, and unit tests that supply input artifacts. Business logic and constants stay with that step. If several steps need a result, their workflows register the producer and bind its artifact. Workflow code assembles steps. Handler code cannot import another handler or a parent workflow's logic.
 
-Review a handler against its name, contract, and place in the graph. The order example shows why the receipt decision stays together and why the shared delivery rate has its own step. [Step authoring and review](https://github.com/typicalday/owenflow/blob/main/docs/charter.md#author-and-review-a-step) · [Order example](https://github.com/typicalday/owenflow/blob/main/examples/create-order/README.md#follow-a-step-decision)
+Review a handler against its name, contract, and place in the graph. The order example shows why the receipt decision stays together and why the shared delivery rate has its own step. [Step authoring and review](https://github.com/typicalday/owenbound/blob/main/docs/charter.md#author-and-review-a-step) · [Order example](https://github.com/typicalday/owenbound/blob/main/examples/create-order/README.md#follow-a-step-decision)
 
 Verification starts with the files that changed. A base-rate edit selects the producer's unit tests and acceptance tests for both workflows that register it. The stock-allocation unit suite can stay deferred. Changing a side branch still selects whole-workflow acceptance because an error in that branch can fail the request. Both selective and full runs enforce the source boundaries.
 
@@ -54,7 +54,7 @@ npm run lint:isolation
 npm run check:full
 ```
 
-In an application using the installed package, run `owenflow-check` from its root. Pass `--plan` to see which suites the diff selects, or `--full` to run every enrolled suite. [Application verification guide](docs/trusted-pr-scope.md#verify-an-application)
+In an application using the installed package, run `owenbound-check` from its root. Pass `--plan` to see which suites the diff selects, or `--full` to run every enrolled suite. [Application verification guide](docs/trusted-pr-scope.md#verify-an-application)
 
 On an npm lockfile change, the CLI also shows which steps reach changed package versions through their runtime imports. Lockfile changes still select the full suite. [Read a dependency report](docs/trusted-pr-scope.md#understand-a-dependency-upgrade)
 
@@ -74,7 +74,7 @@ On an npm lockfile change, the CLI also shows which steps reach changed package 
 ## Examples and references
 
 - [Create order](examples/create-order/README.md) shows domain ownership, fork and join, two transports, and reuse across workflows.
-- [Normalize a message](examples/normalize-message) is the smallest HTTP and CLI application. Run `npm run example -- '{"message":"  Hello    Owenflow  "}'` to get a message and word count.
+- [Normalize a message](examples/normalize-message) is the smallest HTTP and CLI application. Run `npm run example -- '{"message":"  Hello    Owenbound  "}'` to get a message and word count.
 - [Image verification](examples/verification) shows how a shape-valid result can fail the step's behavioral tests and how a private change selects suites.
 - [Engineering charter](docs/charter.md) explains ownership and enforcement. [Execution model](docs/execution-model.md) describes graph admission, validation, cancellation and traces.
 - [Application and delegated-step checks](docs/trusted-pr-scope.md) explains the protected tooling boundary. [Release verification](docs/release-artifact.md) covers the packed artifact.

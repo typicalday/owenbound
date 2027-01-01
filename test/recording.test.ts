@@ -162,7 +162,7 @@ test("invalid step output cancels concurrent steps and never commits part of its
   const events = record.events.map((event) => event.kind === "step" && event.trace.stepId === "another-consumer"
     ? { ...event, trace: { ...event.trace, inputs: event.trace.inputs.map((input) => ({ ...input, artifactId: "opaque:missing" })) } }
     : event);
-  assert.throws(() => decodeInvocationRecord({ ...record, events }), /invalid Owenflow invocation record/);
+  assert.throws(() => decodeInvocationRecord({ ...record, events }), /invalid Owenbound invocation record/);
 });
 
 test("accepts independent steps finishing in observed order and using different ports for the same artifact", async () => {
@@ -219,13 +219,13 @@ test("validates persisted records without accepting invalid nested capture data 
   assert.deepEqual(decoded, record);
   assert.ok(Object.isFrozen(decoded) && Object.isFrozen(commits(decoded)[0]?.[0]?.capture));
 
-  assert.throws(() => decodeInvocationRecord({ ...record, schemaVersion: 2 }), /invalid Owenflow invocation record/);
+  assert.throws(() => decodeInvocationRecord({ ...record, schemaVersion: 2 }), /invalid Owenbound invocation record/);
   assert.throws(() => decodeInvocationRecord({ ...record, policy: { mode: "metadata", maxBytes: 0 } }),
-    /invalid Owenflow invocation record/);
+    /invalid Owenbound invocation record/);
   const events = record.events.map((event) => event.kind === "artifacts-committed"
     ? { ...event, artifacts: event.artifacts.map((artifact) => ({ ...artifact, capture: { status: "captured" } })) }
     : event);
-  assert.throws(() => decodeInvocationRecord({ ...record, events }), /invalid Owenflow invocation record/);
+  assert.throws(() => decodeInvocationRecord({ ...record, events }), /invalid Owenbound invocation record/);
 });
 
 test("reads the v1 fixture with opaque artifact IDs and validates its references and order", () => {
@@ -261,7 +261,7 @@ test("reads the v1 fixture with opaque artifact IDs and validates its references
     },
   };
   for (const [label, invalid] of Object.entries(invalidRecords)) {
-    assert.throws(() => decodeInvocationRecord(invalid), /invalid Owenflow invocation record/, label);
+    assert.throws(() => decodeInvocationRecord(invalid), /invalid Owenbound invocation record/, label);
   }
 });
 
@@ -324,7 +324,7 @@ test("rejects records with spliced run events, substituted outcomes, invalid pro
         : event),
     },
   ];
-  for (const invalid of invalidRecords) assert.throws(() => decodeInvocationRecord(invalid), /invalid Owenflow invocation record/);
+  for (const invalid of invalidRecords) assert.throws(() => decodeInvocationRecord(invalid), /invalid Owenbound invocation record/);
 });
 
 test("supports injected clock, createInvocationId, and additive optional v1 metadata", async () => {
@@ -480,6 +480,6 @@ test("rejects invalid recording clocks, IDs, and metadata at creation and decode
       },
     },
   ]) {
-    assert.throws(() => decodeInvocationRecord(invalidRecord), /invalid Owenflow invocation record/);
+    assert.throws(() => decodeInvocationRecord(invalidRecord), /invalid Owenbound invocation record/);
   }
 });

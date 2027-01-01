@@ -1,5 +1,5 @@
-import { assertSha256Digest } from '@typicalday/owenflow/verification';
-import type { Sha256Digest } from '@typicalday/owenflow/verification';
+import { assertSha256Digest } from '@typicalday/owenbound/verification';
+import type { Sha256Digest } from '@typicalday/owenbound/verification';
 import type {
   DurableObjectStateLike,
   RegistryWorkerEnv,
@@ -172,7 +172,7 @@ function initCatalogSchema(sql: SqlStorageLike): void {
 }
 
 /**
- * SQLite-backed Durable Object maintaining Owenflow's mutable catalog plane:
+ * SQLite-backed Durable Object maintaining Owenbound's mutable catalog plane:
  * - `catalog_meta`: monotonic compare-and-swap epoch
  * - `manifests`: write-once `(module_id, module_revision)` -> immutable R2 manifest pointer
  * - `reverse_edges`: dependency reverse-index for deterministic reverse-dep queries

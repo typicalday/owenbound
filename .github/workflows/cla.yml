@@ -10,8 +10,8 @@ on:
 jobs:
   CLAAssistant:
     if: >-
-      github.repository == 'typicalday/owenflow' &&
-      vars.OWENFLOW_CLA_ENABLED == 'true' &&
+      github.repository == 'typicalday/owenbound' &&
+      vars.OWENBOUND_CLA_ENABLED == 'true' &&
       (github.event_name == 'pull_request_target' ||
        (github.event.issue.pull_request &&
         (github.event.comment.body == 'recheck' ||
@@ -30,7 +30,7 @@ jobs:
         with:
           custom-pr-sign-comment: 'I have read the CLA Document and I hereby sign the CLA'
           custom-allsigned-prcomment: 'All contributors have signed the CLA. Thank you!'
-          path-to-document: 'https://github.com/typicalday/owenflow/blob/main/.github/CLA.md'
+          path-to-document: 'https://github.com/typicalday/owenbound/blob/main/.github/CLA.md'
           branch: 'cla-signatures'
           path-to-signatures: 'signatures/version1/cla.json'
           allowlist: 'alexattd,nullbtb,dependabot[bot],*[bot]'

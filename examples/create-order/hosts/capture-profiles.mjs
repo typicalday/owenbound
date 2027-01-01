@@ -23,6 +23,6 @@ export function capturePolicy(mode = 'metadata') {
         { name: 'order.total', fields: ['quoted', 'cents'] },
       ],
     };
-    default: throw new Error('OWENFLOW_CAPTURE must be metadata, selected, or local-debug.');
+    default: throw new Error('OWENBOUND_CAPTURE must be metadata, selected, or local-debug.');
   }
 }

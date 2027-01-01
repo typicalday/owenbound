@@ -28,6 +28,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error(findings.join('\n'));
     process.exitCode = 1;
   } else {
-    console.log('Owenflow application isolation passed for all examples.');
+    console.log('Owenbound application isolation passed for all examples.');
   }
 }

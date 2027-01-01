@@ -1,5 +1,5 @@
-import { WorkflowRunError } from '@typicalday/owenflow';
-import type { InvocationOutcome } from '@typicalday/owenflow/recording';
+import { WorkflowRunError } from '@typicalday/owenbound';
+import type { InvocationOutcome } from '@typicalday/owenbound/recording';
 import { Hono } from 'hono';
 import { createOrder } from '../create-order.ts';
 import { startInvocation } from './recording.ts';
@@ -10,7 +10,7 @@ interface OrderHttpOptions {
   readonly recording?: RecordingOptions;
 }
 
-export const invocationHeader = 'x-owenflow-invocation-id';
+export const invocationHeader = 'x-owenbound-invocation-id';
 const maxBodyBytes = 16 * 1024;
 const bodyTooLarge = Symbol('bodyTooLarge');
 

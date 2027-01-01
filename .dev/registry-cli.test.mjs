@@ -49,7 +49,7 @@ function sha256Digest(text) {
   return `sha256:${createHash('sha256').update(text).digest('hex')}`;
 }
 
-function makeTempDir(t, prefix = 'owenflow-registry-cli-') {
+function makeTempDir(t, prefix = 'owenbound-registry-cli-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -63,14 +63,14 @@ async function createSampleSignedReceipt(keyPair, label = 'base') {
       owner: `steps/${label}/run.ts`,
     },
     files: [
-      { path: '.owenflow-policy.json', role: 'policy', digest: sha256Digest('{"steps":[]}') },
+      { path: '.owenbound-policy.json', role: 'policy', digest: sha256Digest('{"steps":[]}') },
       { path: `steps/${label}/run.ts`, role: 'handler', digest: sha256Digest(`export const ${label} = () => 1;`) },
     ],
     runtime: {
       node: process.version,
       platform: process.platform,
       arch: process.arch,
-      owenflowVersion: '0.1.0-rc.5',
+      owenboundVersion: '0.1.0-rc.5',
       runnerArgs: ['--test'],
     },
     policyDigest: sha256Digest('{"steps":[]}'),
@@ -82,7 +82,7 @@ async function createSampleSignedReceipt(keyPair, label = 'base') {
     provenance: {
       recordedAt: '2026-12-31T00:00:00.000Z',
       commit: 'c'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: nodeReceiptCrypto,
@@ -101,7 +101,7 @@ async function invokeCli(argv, options = {}) {
   return { exitCode, result, stdout, stderr };
 }
 
-test('owenflow-registry local publish, verify, query --reverse-deps, and reuse end-to-end with 0o700/0o600 permissions', async (t) => {
+test('owenbound-registry local publish, verify, query --reverse-deps, and reuse end-to-end with 0o700/0o600 permissions', async (t) => {
   const scratch = makeTempDir(t);
   const registryDir = join(scratch, 'registry');
   const keyPair = generateEd25519KeyPair();
@@ -281,7 +281,7 @@ test('owenflow-registry local publish, verify, query --reverse-deps, and reuse e
   assert.equal(JSON.parse(reuseEmpty.stdout).eligible, false);
 });
 
-test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts, reverse-deps, Phase D.2 receipts, and auth secret hygiene', async (t) => {
+test('owenbound-registry remote HTTP mode exercises manifests, CAS 409 conflicts, reverse-deps, Phase D.2 receipts, and auth secret hygiene', async (t) => {
   const scratch = makeTempDir(t);
   const keyPair = generateEd25519KeyPair();
   const privKeyPath = join(scratch, 'sign.pem');
@@ -455,7 +455,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   t.after(() => server.close());
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const env = { ...process.env, OWENFLOW_TEST_REG_AUTH: secretToken };
+  const env = { ...process.env, OWENBOUND_TEST_REG_AUTH: secretToken };
 
   const receipt = await createSampleSignedReceipt(keyPair, 'remote');
   const receiptFile = join(scratch, 'remote-receipt.json');
@@ -465,7 +465,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   const pubBase = await invokeCli([
     'publish',
     '--registry-url', baseUrl,
-    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--auth-env', 'OWENBOUND_TEST_REG_AUTH',
     '--module-id', 'pkg.core',
     '--revision', '1.0.0',
     '--content-digest', sha256Digest('core-remote'),
@@ -487,7 +487,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   const pubDep = await invokeCli([
     'publish',
     '--registry-url', baseUrl,
-    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--auth-env', 'OWENBOUND_TEST_REG_AUTH',
     '--module-id', 'pkg.app',
     '--revision', '1.0.0',
     '--kind', 'workflow',
@@ -505,7 +505,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
     () => invokeCli([
       'publish',
       '--registry-url', baseUrl,
-      '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+      '--auth-env', 'OWENBOUND_TEST_REG_AUTH',
       '--module-id', 'pkg.other',
       '--revision', '1.0.0',
       '--content-digest', sha256Digest('other'),
@@ -520,7 +520,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   const ver = await invokeCli([
     'verify',
     '--registry-url', baseUrl,
-    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--auth-env', 'OWENBOUND_TEST_REG_AUTH',
     '--module-id', 'pkg.core',
     '--revision', '1.0.0',
     '--verify-key', pubKeyPath,
@@ -534,7 +534,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   const rev = await invokeCli([
     'query',
     '--registry-url', baseUrl,
-    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--auth-env', 'OWENBOUND_TEST_REG_AUTH',
     '--reverse-deps',
     '--module-id', 'pkg.core',
     '--revision', '1.0.0',
@@ -548,7 +548,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   const reuse = await invokeCli([
     'reuse',
     '--registry-url', baseUrl,
-    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--auth-env', 'OWENBOUND_TEST_REG_AUTH',
     '--receipt-store', localReceiptCache,
     '--module-id', 'pkg.core',
     '--revision', '1.0.0',
@@ -566,7 +566,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   const remoteImpact = await invokeCli([
     'impact',
     '--registry-url', baseUrl,
-    '--auth-env', 'OWENFLOW_TEST_REG_AUTH',
+    '--auth-env', 'OWENBOUND_TEST_REG_AUTH',
     '--module-id', 'pkg.core',
     '--revision', '1.0.0',
     '--verify-key', pubKeyPath,
@@ -582,7 +582,7 @@ test('owenflow-registry remote HTTP mode exercises manifests, CAS 409 conflicts,
   assert.deepEqual(remoteImpactJson.toVerify.map((c) => c.moduleId), ['pkg.app']);
 });
 
-test('owenflow-registry rejects symlinks, non-HTTPS remote URLs, and runs cleanly as a subprocess', async (t) => {
+test('owenbound-registry rejects symlinks, non-HTTPS remote URLs, and runs cleanly as a subprocess', async (t) => {
   const scratch = makeTempDir(t);
   const realKey = join(scratch, 'real.pem');
   const linkKey = join(scratch, 'link.pem');
@@ -624,14 +624,14 @@ test('owenflow-registry rejects symlinks, non-HTTPS remote URLs, and runs cleanl
 
   // Direct Node subprocess execution (--help and invalid command exit 1).
   const helpOut = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
-  assert.match(helpOut, /Usage: owenflow-registry/u);
+  assert.match(helpOut, /Usage: owenbound-registry/u);
 
   const badCmd = spawnSync(process.execPath, [cliPath, 'unknown-subcommand'], { encoding: 'utf8' });
   assert.equal(badCmd.status, 1);
-  assert.match(badCmd.stderr, /Unknown owenflow-registry command/u);
+  assert.match(badCmd.stderr, /Unknown owenbound-registry command/u);
 });
 
-test('owenflow-registry publish enforces --verify-key, --expected-key-id, and --require-signature before writing any artifact', async (t) => {
+test('owenbound-registry publish enforces --verify-key, --expected-key-id, and --require-signature before writing any artifact', async (t) => {
   const scratch = makeTempDir(t);
   const keyPair = generateEd25519KeyPair();
   const pubKeyPath = join(scratch, 'verify.pem');
@@ -643,7 +643,7 @@ test('owenflow-registry publish enforces --verify-key, --expected-key-id, and --
     kind: 'step',
     contentDigest: sha256Digest('signed-module'),
     publishedAt: '2026-12-31T00:00:00.000Z',
-    provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+    provenance: { commit: 'a'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.5' },
     crypto: nodeReceiptCrypto,
     signing: { keyId: keyPair.keyId, privateKey: keyPair.privateKey },
   });
@@ -727,7 +727,7 @@ test('owenflow-registry publish enforces --verify-key, --expected-key-id, and --
     kind: 'step',
     contentDigest: sha256Digest('unsigned-module'),
     publishedAt: '2026-12-31T00:00:00.000Z',
-    provenance: { commit: null, tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+    provenance: { commit: null, tool: 'owenbound-registry', toolVersion: '0.1.0-rc.5' },
     crypto: nodeReceiptCrypto,
   });
   const unsignedPath = join(scratch, 'unsigned-manifest.json');
@@ -762,7 +762,7 @@ test('owenflow-registry publish enforces --verify-key, --expected-key-id, and --
   assert.equal(okData.keyId, keyPair.keyId);
 });
 
-test('owenflow-registry publish --content-file hashes raw binary bytes including invalid UTF-8 and refuses symlinks', async (t) => {
+test('owenbound-registry publish --content-file hashes raw binary bytes including invalid UTF-8 and refuses symlinks', async (t) => {
   const scratch = makeTempDir(t);
   const rawBytes = Buffer.from([0xff, 0x00, 0x61]);
   const expectedDigest = `sha256:${createHash('sha256').update(rawBytes).digest('hex')}`;
@@ -802,7 +802,7 @@ test('owenflow-registry publish --content-file hashes raw binary bytes including
   );
 });
 
-test('owenflow-registry impact combines reverse-dep obligations with signed receipt reuse and fail-closed fallback (local + remote)', async (t) => {
+test('owenbound-registry impact combines reverse-dep obligations with signed receipt reuse and fail-closed fallback (local + remote)', async (t) => {
   const scratch = makeTempDir(t);
   const registryDir = join(scratch, 'impact-registry');
   const keyPair = generateEd25519KeyPair();

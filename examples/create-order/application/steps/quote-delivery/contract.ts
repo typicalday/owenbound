@@ -1,4 +1,4 @@
-import type { Step } from '@typicalday/owenflow/step-api';
+import type { Step } from '@typicalday/owenbound/step-api';
 import { allocation, delivery } from '../../artifacts.ts';
 import { baseRate, shipping } from '../../../domains/delivery/artifacts.ts';
 

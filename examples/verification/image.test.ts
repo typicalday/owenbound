@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compileWorkflow, describeWorkflow, runWorkflow, StepDefinition, WorkflowRunError } from '@typicalday/owenflow';
+import { compileWorkflow, describeWorkflow, runWorkflow, StepDefinition, WorkflowRunError } from '@typicalday/owenbound';
 import { maxEdge, preview, receipt, resizePlan, sourceImage, uploadId } from './artifacts.ts';
 import { previewStep } from './steps/describe-preview/contract.ts';
 import { receiptStep } from './steps/issue-receipt/contract.ts';

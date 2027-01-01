@@ -1,29 +1,29 @@
 # Persistent Content-Addressed Verification Receipts
 
-Owenflow supports **content-addressed verification receipts** so passing verification suites can be reused safely across commits and branches whenever every input that could affect a suite's verdict is provably identical. Receipts never weaken static isolation checks, never trust dirty working trees, and fail closed on any schema, digest, signature, filesystem, or closure anomaly.
+Owenbound supports **content-addressed verification receipts** so passing verification suites can be reused safely across commits and branches whenever every input that could affect a suite's verdict is provably identical. Receipts never weaken static isolation checks, never trust dirty working trees, and fail closed on any schema, digest, signature, filesystem, or closure anomaly.
 
 ## Layered architecture
 
-Verification receipts follow Owenflow's strict pure-core vs. trusted-host separation:
+Verification receipts follow Owenbound's strict pure-core vs. trusted-host separation:
 
 ```mermaid
 flowchart TB
   subgraph Core["Portable Pure Core (src/verification/) — Node & workerd"]
     Canonical["canonical-json.ts — RFC 8785 canonicalJson & canonicalDigest (SHA-256)"]
-    Identity["identity.ts — owenflow.verification-identity.v1 & RFC 8785 SHA-256"]
-    Receipt["receipt.ts — owenflow.verification-receipt.v1 & Ed25519 verify"]
+    Identity["identity.ts — owenbound.verification-identity.v1 & RFC 8785 SHA-256"]
+    Receipt["receipt.ts — owenbound.verification-receipt.v1 & Ed25519 verify"]
     Store["store.ts — ReceiptStore, RemoteReceiptTrustPolicy, MemoryReceiptStore, WebCrypto"]
     HttpStore["http-store.ts — HttpReceiptStore (scoped fetch allowlist)"]
     R2Store["r2-store.ts — structural R2ReceiptStore (zero SDK)"]
     CompositeStore["composite-store.ts — CompositeReceiptStore (read/write-through)"]
-    Index["index.ts — @typicalday/owenflow/verification exports"]
+    Index["index.ts — @typicalday/owenbound/verification exports"]
   end
 
   subgraph Tooling["Trusted Node CLI & Local Store (tools/*.mjs)"]
     LocalStore["receipt-store.mjs — node:crypto, 0o700/0o600 FileReceiptStore & remote/composite wiring"]
     Closure["receipt-closure.mjs — per-subject AST closure, --app scope & dirty guards"]
     Select["check-selection.mjs — resolveCheckScope, additive plan.receipts & execution"]
-    CLI["check.mjs — owenflow-check CLI flags (--app, remote & local stores)"]
+    CLI["check.mjs — owenbound-check CLI flags (--app, remote & local stores)"]
   end
 
   Canonical --> Identity
@@ -47,30 +47,30 @@ flowchart TB
 | Pure core & portable stores | `src/verification/{canonical-json,identity,receipt,store,http-store,r2-store,composite-store,index}.ts` | Node.js, `workerd` | Versioned v1 schemas, RFC 8785 `canonicalJson` and shared `canonicalDigest` (SHA-256), fail-closed Ed25519 verification, `ReceiptStore` / `ReceiptCrypto` / `RemoteReceiptTrustPolicy` contracts, `MemoryReceiptStore`, `HttpReceiptStore`, structural `R2ReceiptStore`, `CompositeReceiptStore`, and WebCrypto adapter. Zero `node:*` imports; `fetch` allowlist in `.dev/runtime-boundaries.mjs` is scoped solely to `src/verification/http-store.ts`. |
 | Local & configured stores | `tools/receipt-store.mjs` | Node.js (trusted verification env) | `node:crypto` SHA-256 and Ed25519 key loading/signing/verification, `FileReceiptStore` with `0o700`/`0o600` atomic hard-link writes and immutable `EEXIST` checks, and `createConfiguredReceiptStore` / `readRemoteAuthHeaderFromEnv` for local, remote, and composite CLI wiring. |
 | Subject closure | `tools/receipt-closure.mjs` | Node.js (trusted verification env) | Per-subject TypeScript AST import and `new URL(..., import.meta.url)` closure over handlers, helpers, contracts, declarations, tests, fixtures, policy, configs, lockfiles, and runtime across standalone and `--app <root-rel>` monorepo scopes, plus Git dirty/untracked/symlink guards. |
-| CLI & planner | `tools/check-selection.mjs`, `tools/check.mjs` | Node.js (trusted verification env) | `--app <root-rel>` scoping via `resolveCheckScope` (reusing `tools/step-scope.mjs`), opt-in local/remote/composite receipt CLI flags, additive sanitized `plan.receipts` inside `owenflow.verification-plan.v1`, mandatory lint-first ordering, and post-run cleanliness re-verification before receipt persistence. |
+| CLI & planner | `tools/check-selection.mjs`, `tools/check.mjs` | Node.js (trusted verification env) | `--app <root-rel>` scoping via `resolveCheckScope` (reusing `tools/step-scope.mjs`), opt-in local/remote/composite receipt CLI flags, additive sanitized `plan.receipts` inside `owenbound.verification-plan.v1`, mandatory lint-first ordering, and post-run cleanliness re-verification before receipt persistence. |
 
 ## Identity and receipt schemas
 
-### `owenflow.verification-identity.v1`
+### `owenbound.verification-identity.v1`
 
 An identity captures every input that can affect a verification suite's verdict:
 
-- `schema`: `"owenflow.verification-identity.v1"`
+- `schema`: `"owenbound.verification-identity.v1"`
 - `subject`: `{ kind: "unit" | "acceptance" | "integration", suite, owner?, workflows? }`
 - `files`: strictly sorted, deduplicated list of `{ path, role, digest }` entries using `sha256:<64-hex>` digests over raw file bytes
-- `runtime`: `{ node, platform, arch, owenflowVersion, owenflowDigest?, runnerArgs }`
-- `policyDigest`: `sha256:<64-hex>` digest of `.owenflow-policy.json`
+- `runtime`: `{ node, platform, arch, owenboundVersion, owenboundDigest?, runnerArgs }`
+- `policyDigest`: `sha256:<64-hex>` digest of `.owenbound-policy.json`
 - `toolVersion`: version of the verification tool
 
-`identityDigest` is computed as `sha256:` followed by the lowercase hex SHA-256 of the UTF-8 bytes of `canonicalJson(identity)` (RFC 8785 JSON Canonicalization Scheme). `@typicalday/owenflow/verification` also exports this shared RFC 8785 + SHA-256 primitive directly as `canonicalDigest`, which is reused identically across progressive rollout cohort sampling and output comparison ([Progressive Step Rollout](./progressive-rollout.md)), dynamic module verification ([Verified Dynamic Modules](./verified-dynamic-execution.md)), and cross-module registry impact planning (`planRegistryImpact` / `owenflow-registry impact` -> `owenflow.impact-plan.v1` in [Split-Plane Module Registry](./module-registry.md)).
+`identityDigest` is computed as `sha256:` followed by the lowercase hex SHA-256 of the UTF-8 bytes of `canonicalJson(identity)` (RFC 8785 JSON Canonicalization Scheme). `@typicalday/owenbound/verification` also exports this shared RFC 8785 + SHA-256 primitive directly as `canonicalDigest`, which is reused identically across progressive rollout cohort sampling and output comparison ([Progressive Step Rollout](./progressive-rollout.md)), dynamic module verification ([Verified Dynamic Modules](./verified-dynamic-execution.md)), and cross-module registry impact planning (`planRegistryImpact` / `owenbound-registry impact` -> `owenbound.impact-plan.v1` in [Split-Plane Module Registry](./module-registry.md)).
 
-### `owenflow.verification-receipt.v1`
+### `owenbound.verification-receipt.v1`
 
 A receipt binds an identity digest, its full identity document, a passing verdict, provenance, an integrity digest, and an optional Ed25519 signature:
 
-- `schema`: `"owenflow.verification-receipt.v1"`
+- `schema`: `"owenbound.verification-receipt.v1"`
 - `identityDigest`: `sha256:<64-hex>` (must match recomputed `computeIdentityDigest(identity)`)
-- `identity`: validated `owenflow.verification-identity.v1`
+- `identity`: validated `owenbound.verification-identity.v1`
 - `verdict`: `{ status: "passed", exitCode: 0, durationMs, testsRun? }` (only passing verdicts are valid receipts)
 - `provenance`: `{ recordedAt, commit, tool, toolVersion }`
 - `integrity`: `{ canonicalization: "rfc8785", algorithm: "sha256", digest }` where `digest` is the SHA-256 of the RFC 8785 canonical JSON of `{ schema, identityDigest, identity, verdict, provenance }`
@@ -81,13 +81,13 @@ A receipt binds an identity digest, its full identity document, a passing verdic
 Ed25519 signatures are computed over the exact UTF-8 message:
 
 ```text
-owenflow.verification-receipt.v1\n<integrity.digest>
+owenbound.verification-receipt.v1\n<integrity.digest>
 ```
 
 For example:
 
 ```text
-owenflow.verification-receipt.v1
+owenbound.verification-receipt.v1
 sha256:0123...abcd
 ```
 
@@ -114,12 +114,12 @@ Storage invariants:
 
 ## Per-subject AST closure and dirty guards (`tools/receipt-closure.mjs`)
 
-For each enrolled suite in `.owenflow-policy.json`, Owenflow computes an independent closure:
+For each enrolled suite in `.owenbound-policy.json`, Owenbound computes an independent closure:
 
 - **Unit suites** seed from the unit test file, its `unitSupport` files, the owning step handler, its `private` helper modules, and its `contract` declaration.
 - **Acceptance and integration suites** seed from the suite file, all workflows registering that suite, and all scheduled step handlers, private helpers, and contracts.
 - **Static AST traversal** follows all static `import` / `export ... from` / `import type` / static `import()` / static `require()` edges and `new URL('./...', import.meta.url)` file and directory-prefix references (such as CLI entry points and JSON fixture folders). Dynamic non-literal imports, syntax errors, triple-slash references, unresolved relative imports, and symlinks fail closed.
-- **Shared configuration & runtime inputs** always include `.owenflow-policy.json`, `package.json`, `tsconfig*.json` / `jsconfig.json`, opaque bundler configs, and lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `npm-shrinkwrap.json`, `.npmrc`, `yarn.lock`, `bun.lock`, `bun.lockb`) walking up to the Git checkout root, plus Node version/platform/arch, test runner arguments, and `@typicalday/owenflow` version and content digest.
+- **Shared configuration & runtime inputs** always include `.owenbound-policy.json`, `package.json`, `tsconfig*.json` / `jsconfig.json`, opaque bundler configs, and lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `npm-shrinkwrap.json`, `.npmrc`, `yarn.lock`, `bun.lock`, `bun.lockb`) walking up to the Git checkout root, plus Node version/platform/arch, test runner arguments, and `@typicalday/owenbound` version and content digest.
 - **Fail-closed dirty/untracked guard:** Any staged, unstaged, untracked, hidden (`assume-unchanged` / `skip-worktree`), or unmerged path affecting a subject's closure, directories, scanned fixture folders, or ancestor configs/lockfiles marks the subject dirty and forces a receipt miss (`dirty-subject`)—even if uncommitted bytes match an earlier cached receipt. Dirty subjects also never persist new receipts.
 
 ## Portable remote and composite stores (`src/verification/{http-store,r2-store,composite-store}.ts`)
@@ -141,25 +141,25 @@ Remote and composite stores share the exact `v1/<aa>/<identityHex>.json` object 
 
 ## CLI flags, `--app <root-rel>` scope, and additive `plan.receipts`
 
-`owenflow-check` keeps its existing default behavior and `owenflow.verification-plan.v1` output unchanged unless receipt flags are supplied:
+`owenbound-check` keeps its existing default behavior and `owenbound.verification-plan.v1` output unchanged unless receipt flags are supplied:
 
 ```bash
 # Write signed receipts to a remote store (with auth header in env var) for a nested monorepo app
-owenflow-check --app apps/starter --full --base main \
+owenbound-check --app apps/starter --full --base main \
   --remote-receipt-store https://receipts.example.test/cache \
-  --remote-receipt-auth-env OWENFLOW_RECEIPT_AUTH \
+  --remote-receipt-auth-env OWENBOUND_RECEIPT_AUTH \
   --write-receipts --sign-key ./keys/ci-sign.pem
 
 # Reuse verified signed receipts through a local + remote composite cache
-owenflow-check --app apps/starter --full --base main \
-  --receipt-store ~/.cache/owenflow-receipts \
+owenbound-check --app apps/starter --full --base main \
+  --receipt-store ~/.cache/owenbound-receipts \
   --remote-receipt-store https://receipts.example.test/cache \
-  --remote-receipt-auth-env OWENFLOW_RECEIPT_AUTH \
+  --remote-receipt-auth-env OWENBOUND_RECEIPT_AUTH \
   --use-receipts --verify-key ./keys/ci-verify.pem
 
 # Inspect sanitized receipt hits/misses in machine-readable plan JSON
-owenflow-check --app apps/starter --plan --json --full --base main \
-  --receipt-store ~/.cache/owenflow-receipts \
+owenbound-check --app apps/starter --plan --json --full --base main \
+  --receipt-store ~/.cache/owenbound-receipts \
   --remote-receipt-store https://receipts.example.test/cache \
   --use-receipts --verify-key ./keys/ci-verify.pem
 ```
@@ -172,8 +172,8 @@ Flag rules:
 - `--sign-key <priv.pem>` requires `--write-receipts` and a store.
 - `--remote-receipt-store <url>` requires an explicit trust policy: `--verify-key <pub.pem>` (with `--use-receipts`), `--sign-key <priv.pem>` (for write-only publishing), or explicit `--allow-unsigned-remote` (which cannot be combined with `--verify-key`).
 - `--remote-receipt-auth-env <ENV_NAME>` requires `--remote-receipt-store <url>`, validates a strict environment variable name, reads the full `Authorization` header value from `process.env[ENV_NAME]`, and never logs or serializes the secret.
-- Application isolation lint (`owenflow-policy lint [--app <root-rel>]`) always runs first; if lint fails, zero receipts are reused (`lint-failed`) and no receipts are written.
-- When receipt options are active under `--plan --json`, `owenflow.verification-plan.v1` includes an additive sanitized `receipts` object reporting `enabled`, `storeKind` (`"local" | "remote" | "composite"`), `store`, `remote` (sanitized base URL without credentials/query/fragment), `allowUnsignedRemote`, `useReceipts`, `writeReceipts`, `requireSignature`, `verifyKeyId`, `summary` (`checked`, `reused`, `toRun`, `ineligible`), `reused`, and `misses`.
+- Application isolation lint (`owenbound-policy lint [--app <root-rel>]`) always runs first; if lint fails, zero receipts are reused (`lint-failed`) and no receipts are written.
+- When receipt options are active under `--plan --json`, `owenbound.verification-plan.v1` includes an additive sanitized `receipts` object reporting `enabled`, `storeKind` (`"local" | "remote" | "composite"`), `store`, `remote` (sanitized base URL without credentials/query/fragment), `allowUnsignedRemote`, `useReceipts`, `writeReceipts`, `requireSignature`, `verifyKeyId`, `summary` (`checked`, `reused`, `toRun`, `ineligible`), `reused`, and `misses`.
 
 ## Negative-control matrix
 
@@ -194,4 +194,4 @@ Every invariant is covered by executable unit, integration, packaging, and bench
 | Dirty working tree | Uncommitted edit (even matching an older cached receipt's bytes) or untracked file in subject directory | Forced miss with `dirty-subject`; write skipped |
 | Mandatory lint | Introduce forbidden ambient global in step handler | Lint fails (exit `1`), zero receipts reused (`lint-failed`) |
 | Symlink safety | Replace receipt, store dir, key file, `--app` dir, or closure source with symlink | Fails closed (`unsafe-path` / `closure-error` / CLI exit `1`) |
-| `workerd` portability | Bundle `@typicalday/owenflow/verification` from single `.tgz` and exercise `HttpReceiptStore`, structural `R2ReceiptStore`, `CompositeReceiptStore`, Ed25519 sign/verify, and tamper controls in `workerd` | Passes with zero `node:*` imports (`fetch` allowlisted solely to `http-store.ts`) |
+| `workerd` portability | Bundle `@typicalday/owenbound/verification` from single `.tgz` and exercise `HttpReceiptStore`, structural `R2ReceiptStore`, `CompositeReceiptStore`, Ed25519 sign/verify, and tamper controls in `workerd` | Passes with zero `node:*` imports (`fetch` allowlisted solely to `http-store.ts`) |

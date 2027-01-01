@@ -1,4 +1,4 @@
-import type { InvocationRecord, RecordingSink } from "@typicalday/owenflow/recording"
+import type { InvocationRecord, RecordingSink } from "@typicalday/owenbound/recording"
 
 export interface RecordingSummary {
   readonly invocationId: string

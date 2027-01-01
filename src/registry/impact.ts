@@ -33,7 +33,7 @@ import type {
   ReverseDepTargetQuery,
 } from './reverse-deps.ts';
 
-export const IMPACT_PLAN_SCHEMA = 'owenflow.impact-plan.v1' as const;
+export const IMPACT_PLAN_SCHEMA = 'owenbound.impact-plan.v1' as const;
 
 export type ImpactObligationRole = 'target' | 'direct-dependent' | 'transitive-dependent';
 export type ImpactObligationAction = 'verify' | 'reuse';
@@ -312,7 +312,7 @@ async function lookupSingleReceipt(
 /**
  * Plan deterministic cross-module verification obligations by combining
  * reverse-dependency resolution (`resolveReverseDependencies`) with fail-closed
- * signed verification receipt reuse (`ReceiptStore`), emitting `owenflow.impact-plan.v1`.
+ * signed verification receipt reuse (`ReceiptStore`), emitting `owenbound.impact-plan.v1`.
  */
 export async function planRegistryImpact(input: PlanRegistryImpactInput): Promise<ImpactPlanV1> {
   const safeInput = input !== null && typeof input === 'object' && !Array.isArray(input)
@@ -648,7 +648,7 @@ function validateSummary(input: unknown): ImpactPlanSummaryV1 {
 }
 
 /**
- * Strictly decode and validate an `owenflow.impact-plan.v1` document.
+ * Strictly decode and validate an `owenbound.impact-plan.v1` document.
  */
 export function decodeImpactPlan(input: unknown): ImpactPlanV1 {
   const record = assertPlainRecord(input, 'impact plan', PLAN_KEYS);

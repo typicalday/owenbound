@@ -1,4 +1,4 @@
-import type { JsonSchema } from '@typicalday/owenflow/artifact';
+import type { JsonSchema } from '@typicalday/owenbound/artifact';
 import {
   deliveryCentsSchema, orderIdSchema, purchaseLimitCentsSchema, unavailableQuoteSchema, warehouseSchema,
 } from '../../application/schemas.ts';

@@ -1,4 +1,4 @@
-import { compileWorkflow, StepDefinition } from '@typicalday/owenflow';
+import { compileWorkflow, StepDefinition } from '@typicalday/owenbound';
 import { allocation, delivery } from '../../application/artifacts.ts';
 import { baseRate, shipping } from '../../domains/delivery/artifacts.ts';
 import { quoteDeliveryContract } from '../../application/steps/quote-delivery/contract.ts';

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { WorkflowRunError } from '@typicalday/owenflow';
+import { WorkflowRunError } from '@typicalday/owenbound';
 import { normalizeMessage } from './normalize-message.ts';
 
 export const app = new Hono();

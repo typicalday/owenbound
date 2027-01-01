@@ -18,37 +18,37 @@
       "node"
     ],
     "paths": {
-      "@typicalday/owenflow": [
+      "@typicalday/owenbound": [
         "./src/core/index.ts"
       ],
-      "@typicalday/owenflow/artifact": [
+      "@typicalday/owenbound/artifact": [
         "./src/core/artifact.ts"
       ],
-      "@typicalday/owenflow/step-api": [
+      "@typicalday/owenbound/step-api": [
         "./src/core/step-api.ts"
       ],
-      "@typicalday/owenflow/recording": [
+      "@typicalday/owenbound/recording": [
         "./src/recording/recorder.ts"
       ],
-      "@typicalday/owenflow/recording/format": [
+      "@typicalday/owenbound/recording/format": [
         "./src/recording/format.ts"
       ],
-      "@typicalday/owenflow/adapters/r2": [
+      "@typicalday/owenbound/adapters/r2": [
         "./src/adapters/r2/index.ts"
       ],
-      "@typicalday/owenflow/adapters/dynamic-worker": [
+      "@typicalday/owenbound/adapters/dynamic-worker": [
         "./src/adapters/dynamic-worker/index.ts"
       ],
-      "@typicalday/owenflow/verification": [
+      "@typicalday/owenbound/verification": [
         "./src/verification/index.ts"
       ],
-      "@typicalday/owenflow/registry": [
+      "@typicalday/owenbound/registry": [
         "./src/registry/index.ts"
       ],
-      "@typicalday/owenflow/rollout": [
+      "@typicalday/owenbound/rollout": [
         "./src/rollout/index.ts"
       ],
-      "@typicalday/owenflow/dynamic": [
+      "@typicalday/owenbound/dynamic": [
         "./src/dynamic/index.ts"
       ]
     }

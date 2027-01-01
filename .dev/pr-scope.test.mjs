@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { decidePullRequestScope } from './check-pr-scope.mjs';
 
-const repository = 'typicalday/owenflow';
+const repository = 'typicalday/owenbound';
 const repoPath = `/repos/${repository}`;
 const pullPath = `${repoPath}/pulls/14`;
 const base = 'a'.repeat(40);
@@ -25,12 +25,12 @@ const approval = {
   user: { id: reviewer, type: 'User' },
   commit_id: head,
   state: 'APPROVED',
-  body: `Owenflow platform scope approved for ${head}`,
+  body: `Owenbound platform scope approved for ${head}`,
 };
 const stepApproval = {
   ...approval,
   user: { id: delegatedReview.reviewerId, type: 'Bot', login: 'typicalday-reviewer[bot]' },
-  body: `Owenflow delegated step approved for ${head} against ${base} at ${step}`,
+  body: `Owenbound delegated step approved for ${head} against ${base} at ${step}`,
 };
 const stepDecision = { kind: 'step-only', path: step, reviewerId: delegatedReview.reviewerId, reviewId: stepApproval.id };
 
@@ -134,7 +134,7 @@ for (const [name, reviews] of [
   ['generic approval', [{ ...stepApproval, body: 'LGTM' }]],
   ['human platform approval', [approval]],
   ['publisher self approval', [{ ...stepApproval, user: { id: author, type: 'Bot' } }]],
-  ['former Owenflow reviewer bot', [{ ...stepApproval, user: { id: 366716693, type: 'Bot', login: 'owenflow-reviewer[bot]' } }]],
+  ['former Owenbound reviewer bot', [{ ...stepApproval, user: { id: 366716693, type: 'Bot', login: 'owenflow-reviewer[bot]' } }]],
   ['wrong reviewer bot login', [{ ...stepApproval, user: { ...stepApproval.user, login: 'other[bot]' } }]],
   ['reviewer is not a bot', [{ ...stepApproval, user: { id: delegatedReview.reviewerId, type: 'User' } }]],
   ['dismissed approval', [{ ...stepApproval, state: 'DISMISSED' }]],
@@ -187,7 +187,7 @@ test('changes to written guidance follow the platform approval rule', async () =
 
 test('platform ownership applies to new files, controls and moves in either direction', async () => {
   for (const path of ['.github/workflows/checks.yml', '.github/CODEOWNERS', '.dev/pr-scope-policy.json',
-    'examples/create-order/hosts/capture-profiles.mjs', 'tools/check-selection.mjs', 'examples/app/.owenflow-policy.json',
+    'examples/create-order/hosts/capture-profiles.mjs', 'tools/check-selection.mjs', 'examples/app/.owenbound-policy.json',
     'examples/app/steps/new/run.ts', 'examples/app/steps/existing/contract.ts', 'new-layer/control.ts']) {
     for (const file of [{ filename: path, status: 'added' }, { filename: path, status: 'removed' },
       { filename: 'docs/old.md', previous_filename: path, status: 'renamed' },
@@ -254,7 +254,7 @@ test('looks beyond the first page for an existing step touched by a large PR', a
 });
 
 test('classifies actual Git tree modes for an ordinary edit and a symlink replacement', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-pr-scope-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-pr-scope-'));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trimEnd();
   const commit = (message) => {
@@ -281,7 +281,7 @@ test('classifies actual Git tree modes for an ordinary edit and a symlink replac
       number: 14, state: 'open', changed_files: 1, user: publisherBot,
       base: { repo: { full_name: repository }, ref: 'main', sha: approved }, head: { sha: candidate },
     };
-    const body = `Owenflow delegated step approved for ${candidate} against ${approved} at ${step}`;
+    const body = `Owenbound delegated step approved for ${candidate} against ${approved} at ${step}`;
     const reviews = [{ ...stepApproval, commit_id: candidate, body }];
     const metadata = new Map([
       [pullPath, pull],

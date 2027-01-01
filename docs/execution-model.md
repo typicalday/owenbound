@@ -1,10 +1,10 @@
-# Owenflow execution model
+# Owenbound execution model
 
-Owenflow and Owenloop compose workflows through named artifacts. The owner binds
+Owenbound and Owenloop compose workflows through named artifacts. The owner binds
 each step's input ports to artifact declarations. The consumer declares the
 artifact it needs and the graph supplies its producer. A declaration name
 identifies a role in the graph. A run-local occurrence identifies the particular
-value available for that role during one invocation. [Owenflow graph compilation](../src/core/workflow.ts) · [Owenloop `buildGraph`](https://github.com/typicalday/owenloop/blob/4e0aca71ce59541b91fab7723ccb36da170f5c8a/src/model.ts#L1761-L1825)
+value available for that role during one invocation. [Owenbound graph compilation](../src/core/workflow.ts) · [Owenloop `buildGraph`](https://github.com/typicalday/owenloop/blob/4e0aca71ce59541b91fab7723ccb36da170f5c8a/src/model.ts#L1761-L1825)
 
 ## A request graph
 
@@ -25,14 +25,14 @@ The application still supplies the actual credential and permission checks.
 
 ## What happens at runtime
 
-**Owenflow** validates and freezes all seeded inputs before it starts handlers.
+**Owenbound** validates and freezes all seeded inputs before it starts handlers.
 It schedules each step once per successful invocation as its dependencies
 finish. A step publishes its outputs together after validation. A refusal stops
 the run, signals running handlers to cancel and skips unstarted steps. Values
 are immutable JSON snapshots and each committed occurrence has version 1.
 The run owns its state in memory. It waits for every scheduled step to complete
 before returning outputs, including steps that do not produce an exported
-artifact. [Owenflow `runWorkflow`](../src/core/workflow.ts)
+artifact. [Owenbound `runWorkflow`](../src/core/workflow.ts)
 
 **Owenloop** keeps artifact state and version history in SQLite. Its ordinary
 `inputsGreen` firing rule requires green inputs and an output debt. Providing
@@ -43,22 +43,22 @@ authorized `reject` records a verdict on a built version and settles again.
 Leases and input fingerprints support resumed work and stale-commit checks.
 [Owenloop persistence and firing rules](https://github.com/typicalday/owenloop/blob/4e0aca71ce59541b91fab7723ccb36da170f5c8a/docs/design.md#L24-L86) · [`eligibleFirings`](https://github.com/typicalday/owenloop/blob/4e0aca71ce59541b91fab7723ccb36da170f5c8a/src/model.ts#L836-L896) · [`provideInput`](https://github.com/typicalday/owenloop/blob/4e0aca71ce59541b91fab7723ccb36da170f5c8a/src/engine.ts#L1531-L1559) · [`settle`](https://github.com/typicalday/owenloop/blob/4e0aca71ce59541b91fab7723ccb36da170f5c8a/src/engine.ts#L4400-L4433) · [`reject`](https://github.com/typicalday/owenloop/blob/4e0aca71ce59541b91fab7723ccb36da170f5c8a/src/engine.ts#L3653-L3765)
 
-Owenflow's current HTTP adapter awaits the in-request workflow. Continuing work
+Owenbound's current HTTP adapter awaits the in-request workflow. Continuing work
 after a response or on a remote worker would require a defined response
 boundary, durable handoff and rules for resuming or retrying work. Those
-behaviors are future design work. [Owenflow HTTP adapter](../examples/normalize-message/http.ts)
+behaviors are future design work. [Owenbound HTTP adapter](../examples/normalize-message/http.ts)
 
 ## Public API
 
-- `@typicalday/owenflow` provides `StepDefinition`, `compileWorkflow`,
+- `@typicalday/owenbound` provides `StepDefinition`, `compileWorkflow`,
   `describeWorkflow`, and `runWorkflow`.
-- `@typicalday/owenflow/artifact` provides `ArtifactDefinition` and the JSON
+- `@typicalday/owenbound/artifact` provides `ArtifactDefinition` and the JSON
   types used to declare named roles. Use distinct names for distinct
   artifacts, even when their payload type and schema are identical.
-- `@typicalday/owenflow/step-api` provides authoring types such as `Step`.
+- `@typicalday/owenbound/step-api` provides authoring types such as `Step`.
   Delegated handlers can import their contract types without importing the
   runtime.
-- `@typicalday/owenflow/verification` provides `planVerification` and types
+- `@typicalday/owenbound/verification` provides `planVerification` and types
   for describing the claims a suite checks.
 
 Create an `ArtifactDefinition` for each role and a `StepDefinition` for each
@@ -81,10 +81,10 @@ reasons stay out of the trace.
 
 Set `onTrace` on the run request to receive the same frozen event objects in
 trace order as they are recorded. The callback runs synchronously and adds
-its CPU time to request latency. Owenflow ignores observer exceptions and
+its CPU time to request latency. Owenbound ignores observer exceptions and
 rejections and does not await observer promises. Live delivery is in process.
 
-Set `signal` on the run request to cancel. Owenflow signals running handlers
+Set `signal` on the run request to cancel. Owenbound signals running handlers
 with a standard `AbortError`, skips unstarted steps, and discards later
 outputs. Running handlers must cooperate with cancellation. The host can
 read the run ID and trace on `WorkflowRunError`. Its `cause` may contain
@@ -92,7 +92,7 @@ application data and belongs within the host's error policy.
 
 ## Artifact validation
 
-Owenflow validates plain JSON values and freezes snapshots at entry and at
+Owenbound validates plain JSON values and freezes snapshots at entry and at
 each step's output boundary. The TypeScript payload type and JSON Schema
 must describe the same values. The Draft 2020-12 profile uses
 `@cfworker/json-schema` and supports schema objects and booleans, object and
@@ -138,4 +138,4 @@ changes. The planner also accepts direct step, binding, contract, and instance
 claims. Unknown dependencies or incompatible inventories require broader coverage.
 Deferred suites receive no new verdict. [Verification planner](../src/verification/index.ts)
 
-To inspect a complete small example, open the [normalize-message contract](../examples/normalize-message/steps/normalize-message/contract.ts) and [isolated unit suite](../examples/normalize-message/steps/normalize-message/run.test.ts). The authorized implementation is [run.ts](../examples/normalize-message/steps/normalize-message/run.ts). Its inputs are sufficient to implement it. The [application inventory](../examples/normalize-message/.owenflow-policy.json) ties the implementation to that suite and the real HTTP/CLI acceptance suite. Run the [verification commands](./trusted-pr-scope.md#verify-an-application) from an application checkout with an approved baseline.
+To inspect a complete small example, open the [normalize-message contract](../examples/normalize-message/steps/normalize-message/contract.ts) and [isolated unit suite](../examples/normalize-message/steps/normalize-message/run.test.ts). The authorized implementation is [run.ts](../examples/normalize-message/steps/normalize-message/run.ts). Its inputs are sufficient to implement it. The [application inventory](../examples/normalize-message/.owenbound-policy.json) ties the implementation to that suite and the real HTTP/CLI acceptance suite. Run the [verification commands](./trusted-pr-scope.md#verify-an-application) from an application checkout with an approved baseline.

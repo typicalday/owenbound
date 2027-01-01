@@ -1,5 +1,5 @@
-import { runWorkflow } from '@typicalday/owenflow';
-import type { InvocationRecorder, TraceEvent } from '@typicalday/owenflow';
+import { runWorkflow } from '@typicalday/owenbound';
+import type { InvocationRecorder, TraceEvent } from '@typicalday/owenbound';
 import { orderWorkflow } from './workflows/order/workflow.ts';
 
 const sampleOffer = { unitPriceCents: 450 };

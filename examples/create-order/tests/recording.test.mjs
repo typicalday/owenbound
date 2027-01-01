@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { fileRecordingSink, listRecordings, loadRecording } from '@typicalday/owenflow-inspect/filesystem';
+import { fileRecordingSink, listRecordings, loadRecording } from '@typicalday/owenbound-inspect/filesystem';
 import { capturePolicy } from '../hosts/capture-profiles.mjs';
 import { createOrderApp, invocationHeader } from '../hosts/http.ts';
 import { order, receipt, orderCases } from './order-cases.mjs';
@@ -16,10 +16,10 @@ const entrypoint = fileURLToPath(new URL('../hosts/recording-demo.mjs', import.m
 const flags = ['--disable-warning=ExperimentalWarning', '--experimental-strip-types', entrypoint];
 
 async function commandEnv(t, mode) {
-  const directory = await mkdtemp(join(tmpdir(), 'owenflow-test-order-'));
+  const directory = await mkdtemp(join(tmpdir(), 'owenbound-test-order-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return {
-    ...process.env, OWENFLOW_RECORD_DIR: directory, OWENFLOW_CAPTURE: mode, OWENFLOW_ORDER_PORT: '0',
+    ...process.env, OWENBOUND_RECORD_DIR: directory, OWENBOUND_CAPTURE: mode, OWENBOUND_ORDER_PORT: '0',
   };
 }
 
@@ -37,9 +37,9 @@ function assertPrivateValuesAbsent(recording, ...values) {
 }
 
 async function postToDemo(t, env) {
-  if (process.env.OWENFLOW_TEST_HTTP_SOCKET !== '1') {
-    const sink = fileRecordingSink(env.OWENFLOW_RECORD_DIR);
-    const app = createOrderApp({ recording: { policy: capturePolicy(env.OWENFLOW_CAPTURE), save: (record) => sink.write(record) } });
+  if (process.env.OWENBOUND_TEST_HTTP_SOCKET !== '1') {
+    const sink = fileRecordingSink(env.OWENBOUND_RECORD_DIR);
+    const app = createOrderApp({ recording: { policy: capturePolicy(env.OWENBOUND_CAPTURE), save: (record) => sink.write(record) } });
     return (options) => app.request('/orders', options);
   }
   const server = spawn(process.execPath, [...flags, 'serve'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -68,7 +68,7 @@ test('Hono HTTP ingress records decode, validation, refusal, and receipt lineage
     assert.deepEqual(await response.json(), result);
     const id = response.headers.get(invocationHeader);
     assert(id);
-    const recording = await loadRecording(env.OWENFLOW_RECORD_DIR, id);
+    const recording = await loadRecording(env.OWENBOUND_RECORD_DIR, id);
     assert.equal(recording.invocationId, id);
     assert.deepEqual(recording.outcome.transport, { kind: 'http', status });
     assertPrivateValuesAbsent(recording, 'private-invalid-service', 'private-malformed-order');
@@ -143,7 +143,7 @@ test('CLI keeps receipt JSON on stdout and records the same workflow and transpo
     const command = spawnSync(process.execPath, [...flags, 'cli', input], { env, encoding: 'utf8' });
     assert.equal(command.status, exitCode, command.stderr);
     const [, id] = /^Invocation ([a-f0-9-]+)$/m.exec(command.stderr);
-    const recording = await loadRecording(env.OWENFLOW_RECORD_DIR, id);
+    const recording = await loadRecording(env.OWENBOUND_RECORD_DIR, id);
     assert.equal(recording.invocationId, id);
     assert.equal(recording.workflowName, 'createOrder');
     assert.deepEqual(recording.outcome.transport, { kind: 'cli', exitCode });
@@ -163,9 +163,9 @@ test('seed writes viewable runs with an explicit bounded local-debug profile', a
   const env = await commandEnv(t, 'local-debug');
   const command = spawnSync(process.execPath, [...flags, 'seed'], { env, encoding: 'utf8' });
   assert.equal(command.status, 0, command.stderr);
-  const runs = await listRecordings(env.OWENFLOW_RECORD_DIR);
+  const runs = await listRecordings(env.OWENBOUND_RECORD_DIR);
   assert.equal(runs.length, 5);
-  const accepted = await loadRecording(env.OWENFLOW_RECORD_DIR, runs.find(({ entrypoint }) => entrypoint === 'createOrder CLI').invocationId);
+  const accepted = await loadRecording(env.OWENBOUND_RECORD_DIR, runs.find(({ entrypoint }) => entrypoint === 'createOrder CLI').invocationId);
   assert.deepEqual(accepted.policy, { mode: 'local-debug', maxBytes: 4096 });
   const artifacts = assertReceiptBinding(accepted, 'stdout');
   assert.deepEqual(artifacts.find(({ artifactName }) => artifactName === 'delivery.base-rate').capture, {
@@ -173,7 +173,7 @@ test('seed writes viewable runs with an explicit bounded local-debug profile', a
   });
   assertPrivateValuesAbsent(accepted, 'sample-order');
 
-  const recordings = await Promise.all(runs.map(({ invocationId }) => loadRecording(env.OWENFLOW_RECORD_DIR, invocationId)));
+  const recordings = await Promise.all(runs.map(({ invocationId }) => loadRecording(env.OWENBOUND_RECORD_DIR, invocationId)));
   const refused = recordings.find(({ outcome }) => outcome.transport.kind === 'http' && outcome.transport.status === 409);
   assert.equal(refused.outcome.status, 'succeeded');
   const refusalArtifacts = assertReceiptBinding(refused, 'body');

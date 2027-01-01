@@ -1,4 +1,4 @@
-import { ArtifactDefinition } from '@typicalday/owenflow/artifact';
+import { ArtifactDefinition } from '@typicalday/owenbound/artifact';
 import type { IncomingRequest, RequestAssessment, RequestDecision } from './interfaces.ts';
 import { assessmentSchema, decisionSchema, requestSchema } from './schemas.ts';
 

@@ -127,7 +127,7 @@ export async function decidePullRequestScope({ get, repository, number, base, he
       isRegularFile(get, repoPath, head, file.filename),
     ]);
     if (before && after) {
-      const body = `Owenflow delegated step approved for ${head} against ${base} at ${file.filename}`;
+      const body = `Owenbound delegated step approved for ${head} against ${base} at ${file.filename}`;
       const reviews = await listPages(get, `${pullPath}/reviews`, 3000);
       const approval = exactApproval(reviews, { approvers: new Set([reviewerId]), author: pull.user.id, type: 'Bot', login: reviewerLogin, head, body });
       need(approval, `The independent delegated reviewer bot must approve this head, base, and path with the review text: ${body}`);
@@ -138,7 +138,7 @@ export async function decidePullRequestScope({ get, repository, number, base, he
     if (task) throw new Error(`Designated step task may only modify its existing regular file ${task.path}.`);
     need(approvers.size > 0, 'No platform reviewers are configured. A platform change requires independent owner approval.');
     const reviews = await listPages(get, `${pullPath}/reviews`, 3000);
-    const body = `Owenflow platform scope approved for ${head}`;
+    const body = `Owenbound platform scope approved for ${head}`;
     const approval = exactApproval(reviews, { approvers, author: pull.user.id, type: 'User', head, body });
     need(approval, `An independent trusted reviewer must approve this head with the review text: ${body}`);
     decision = { kind: 'approved-platform-change', reviewerId: approval.user.id, reviewId: approval.id };

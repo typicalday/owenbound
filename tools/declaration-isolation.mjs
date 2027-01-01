@@ -49,7 +49,7 @@ function declaredConstants(module, allow) {
 function trusted(module, node, name) {
   if (!node || !ts.isIdentifier(node)) return false;
   const entry = module.bindings.get(node.text);
-  return entry?.name === name && !entry.typeOnly && entry.external?.startsWith('@typicalday/owenflow');
+  return entry?.name === name && !entry.typeOnly && entry.external?.startsWith('@typicalday/owenbound');
 }
 
 function namedValue(module, modules, node) {
@@ -196,7 +196,7 @@ export function inspectWorkflow(module, modules, approval, steps) {
   for (const { initializer } of graph.values()) {
     if (!ts.isCallExpression(initializer) || !trusted(module, initializer.expression, 'compileWorkflow') ||
         initializer.arguments.length !== 1) {
-      module.report(initializer, 'Export the result of calling the Owenflow compileWorkflow entry directly.');
+      module.report(initializer, 'Export the result of calling the Owenbound compileWorkflow entry directly.');
       continue;
     }
     const specification = namedProperties(initializer.arguments[0], ['inputs', 'steps', 'outputs']);

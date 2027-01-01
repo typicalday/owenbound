@@ -16,7 +16,7 @@ import type {
 import { decodeReleaseCatalogEntry } from './catalog.ts';
 import type { ReleaseCatalogEntryV1 } from './catalog.ts';
 
-export const REVERSE_DEP_RESULT_SCHEMA = 'owenflow.reverse-dep-result.v1' as const;
+export const REVERSE_DEP_RESULT_SCHEMA = 'owenbound.reverse-dep-result.v1' as const;
 export const DEFAULT_REVERSE_DEP_MAX_DEPTH = 64;
 export const DEFAULT_REVERSE_DEP_MAX_NODES = 10_000;
 

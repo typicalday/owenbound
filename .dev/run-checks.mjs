@@ -50,7 +50,7 @@ try {
     ? [...new Set([
       ...repositoryTests,
       ...discoverTests(root, 'examples'),
-      ...globSync('examples/**/.owenflow-policy.json', { cwd: root, exclude: ['**/node_modules', '**/dist'] })
+      ...globSync('examples/**/.owenbound-policy.json', { cwd: root, exclude: ['**/node_modules', '**/dist'] })
         .flatMap((manifest) => fullSuites(root, manifest)),
     ])].sort()
     : plan.selected.map(({ file }) => file);
@@ -80,14 +80,14 @@ try {
         : orderSuites.length ? orderSuites.flatMap((file) => ['--suite', file]) : ['--smoke-only'];
       const runWorkerd = plan.mode === 'full' || verifiesOrder || tests.includes(workerdSuite);
       const needsTempPackageDir = runWorkerd && !values['defer-workerd'] && !values['retain-package'];
-      const tempPackageRoot = needsTempPackageDir ? mkdtempSync(join(tmpdir(), 'owenflow-checked-package-')) : undefined;
+      const tempPackageRoot = needsTempPackageDir ? mkdtempSync(join(tmpdir(), 'owenbound-checked-package-')) : undefined;
       const packageDir = values['retain-package'] ?? (tempPackageRoot ? join(tempPackageRoot, 'package') : undefined);
       const retain = packageDir ? ['--retain', packageDir] : [];
       try {
         // Reuse the dist/ output produced by the build step immediately above instead of rebuilding in prepack.
         runNpm(['run', 'check:package', '--', ...retain, ...packageSelection], {
           ...process.env,
-          OWENFLOW_SKIP_PREPACK: '1',
+          OWENBOUND_SKIP_PREPACK: '1',
         });
 
         if (values['defer-workerd'] && process.env.GITHUB_OUTPUT) {
@@ -99,7 +99,7 @@ try {
           }
           runNpm(['--prefix', '.dev/workerd', 'test', '--', '--package-dir', packageDir], {
             ...process.env,
-            OWENFLOW_PACKAGE_DIR: packageDir,
+            OWENBOUND_PACKAGE_DIR: packageDir,
           });
         }
       } finally {

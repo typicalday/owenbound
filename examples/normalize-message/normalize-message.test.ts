@@ -7,7 +7,7 @@ import app from './http.ts';
 import { normalizeMessage } from './normalize-message.ts';
 import { normalizeMessageStep } from './steps/normalize-message/contract.ts';
 import type { NormalizeMessageHandler } from './steps/normalize-message/contract.ts';
-import { compileWorkflow, defineStep, runWorkflow, WorkflowRunError } from '@typicalday/owenflow';
+import { compileWorkflow, defineStep, runWorkflow, WorkflowRunError } from '@typicalday/owenbound';
 
 function post(body: string) {
   return app.request('/normalize', {
@@ -27,8 +27,8 @@ function cli(body: string) {
 }
 
 test('Hono, the programmatic entry point, and the CLI normalize the same workflow input', async () => {
-  const request = { message: '  hello\n Owenflow\tworld  ' };
-  const expected = { message: 'hello Owenflow world', words: 3 };
+  const request = { message: '  hello\n Owenbound\tworld  ' };
+  const expected = { message: 'hello Owenbound world', words: 3 };
 
   const response = await post(JSON.stringify(request));
   assert.equal(response.status, 200);
@@ -72,7 +72,7 @@ test('the trusted contract rejects schema-invalid output from a type-compatible 
     outputs: { result: normalizedMessage },
   });
 
-  await assert.rejects(runWorkflow(workflow, { inputs: { request: { message: 'hello Owenflow' } } }), (error) => {
+  await assert.rejects(runWorkflow(workflow, { inputs: { request: { message: 'hello Owenbound' } } }), (error) => {
     assert.ok(error instanceof WorkflowRunError);
     assert.equal(error.phase, 'step');
     assert.deepEqual(error.trace.map(({ stepId, status }) => ({ stepId, status })), [

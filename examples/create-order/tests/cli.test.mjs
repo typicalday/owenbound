@@ -52,7 +52,7 @@ test('standalone and recorded order CLI agree on stdout, stderr, and exit codes'
 });
 
 test('the standalone CLI runs through a symlinked directory', async (t) => {
-  const scratch = await mkdtemp(join(tmpdir(), 'owenflow-cli-symlink-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'owenbound-cli-symlink-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const linkedHost = join(scratch, 'host');
   await symlink(dirname(cli), linkedHost, 'junction');

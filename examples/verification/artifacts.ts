@@ -1,4 +1,4 @@
-import { ArtifactDefinition } from '@typicalday/owenflow/artifact';
+import { ArtifactDefinition } from '@typicalday/owenbound/artifact';
 
 type Orientation = 'portrait' | 'landscape' | 'square';
 export interface Dimensions {

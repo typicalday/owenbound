@@ -5,9 +5,9 @@ import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { compileWorkflow, defineArtifact, defineStep, runWorkflow } from "@typicalday/owenflow"
-import { createInvocationRecorder } from "@typicalday/owenflow/recording"
-import { fileRecordingSink, listRecordings, loadRecording, saveRecording } from "@typicalday/owenflow-inspect/filesystem"
+import { compileWorkflow, defineArtifact, defineStep, runWorkflow } from "@typicalday/owenbound"
+import { createInvocationRecorder } from "@typicalday/owenbound/recording"
+import { fileRecordingSink, listRecordings, loadRecording, saveRecording } from "@typicalday/owenbound-inspect/filesystem"
 import { startInspector } from "../server.mjs"
 
 const requestArtifact = defineArtifact("order.request", { type: "object" })
@@ -26,7 +26,7 @@ const workflow = compileWorkflow({
 const invocation = { workflow, entrypoint: "POST /orders", workflowRevision: "demo" }
 
 async function temp(t) {
-  const directory = await mkdtemp(join(tmpdir(), "owenflow-inspector-"))
+  const directory = await mkdtemp(join(tmpdir(), "owenbound-inspector-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
   return directory
 }

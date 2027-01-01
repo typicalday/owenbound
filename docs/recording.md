@@ -4,7 +4,7 @@ For a runnable HTTP and CLI walkthrough, see [Inspect a recorded order](../examp
 
 ## Recording contract
 
-The engine publishes validated artifact occurrences. The optional recorder projects those events into a versioned document. A host creates one recorder per invocation, passes it to the workflow, and finishes it with the transport result. A sink receives the finished document. The core package contains the portable recorder and R2 adapter. The optional `@typicalday/owenflow-inspect` package contains the filesystem sink, Node CLI and browser viewer.
+The engine publishes validated artifact occurrences. The optional recorder projects those events into a versioned document. A host creates one recorder per invocation, passes it to the workflow, and finishes it with the transport result. A sink receives the finished document. The core package contains the portable recorder and R2 adapter. The optional `@typicalday/owenbound-inspect` package contains the filesystem sink, Node CLI and browser viewer.
 
 The order example has one HTTP route. The plain application uses `app` from the [order HTTP host](../examples/create-order/hosts/http.ts). To record the same route, supply a capture policy and a destination:
 
@@ -17,7 +17,7 @@ const app = createOrderApp({
 });
 ```
 
-For another transport, import `createInvocationRecorder` from `@typicalday/owenflow/recording`. Supply the compiled workflow, a stable entrypoint label and a revision identifying the deployed workflow. Finish each exit path, including decode failures before any workflow starts. The [CLI host](../examples/create-order/hosts/cli.ts) shows how to correlate a workflow output with stdout.
+For another transport, import `createInvocationRecorder` from `@typicalday/owenbound/recording`. Supply the compiled workflow, a stable entrypoint label and a revision identifying the deployed workflow. Finish each exit path, including decode failures before any workflow starts. The [CLI host](../examples/create-order/hosts/cli.ts) shows how to correlate a workflow output with stdout.
 
 Metadata capture is the default. Both value modes require an explicit list of approved artifacts. Listing fields keeps just those top-level fields, including the entire value of any selected field. Omitting `fields` authorizes the entire named artifact. Select only values appropriate for the storage destination. The default cumulative value budget is 64 KiB and the maximum is 1 MiB. The budget covers captured JSON values. Graph and event metadata are additional. A field projection also lists the exact keys it retained. A value that exceeds the byte budget or nests more than 512 levels receives the capture status `limit`. The artifact occurrence stays visible, and the workflow continues with its validated value.
 
@@ -27,11 +27,11 @@ The engine records validated seeds and publishes each step's outputs as a batch.
 
 | Adapter | Contract |
 | --- | --- |
-| `fileRecordingSink(directory)` from `@typicalday/owenflow-inspect/filesystem` | Writes one private, create-only JSON file per invocation. Point `owenflow-inspect <directory>` at that directory. The local UI is read-only and intended for a single-user machine. |
-| `r2RecordingSink(env.RECORDINGS)` from `@typicalday/owenflow/adapters/r2` | Uses the Worker's private R2 bucket binding. A conditional put creates `runs/<invocationId>.json` and rejects a duplicate without replacing the first recording. Download a record to a private directory using its invocation ID as its filename to open it locally. |
+| `fileRecordingSink(directory)` from `@typicalday/owenbound-inspect/filesystem` | Writes one private, create-only JSON file per invocation. Point `owenbound-inspect <directory>` at that directory. The local UI is read-only and intended for a single-user machine. |
+| `r2RecordingSink(env.RECORDINGS)` from `@typicalday/owenbound/adapters/r2` | Uses the Worker's private R2 bucket binding. A conditional put creates `runs/<invocationId>.json` and rejects a duplicate without replacing the first recording. Download a record to a private directory using its invocation ID as its filename to open it locally. |
 | An application-owned adapter | Implement `RecordingSink.write(record): Promise<void>`. Receive a finished v1 document. Choose how the host handles delivery errors. An awaited write confirms storage before responding. A host using `ctx.waitUntil` for best-effort delivery should observe failures and account for its bounded lifetime. |
 
-The recorder works in memory until the host finishes it. A terminated process can lose an unfinished recording. Retention, access control, delivery retries, and storage quotas belong to the host and its storage provider. The published [JSON Schema](../src/recording/invocation-record.schema.json) and `decodeInvocationRecord` from `@typicalday/owenflow/recording/format` give other viewers the same read contract. The decoder checks internal consistency. Use storage access controls to establish who can supply a recording. [Cloudflare execution context](https://developers.cloudflare.com/workers/runtime-apis/context/)
+The recorder works in memory until the host finishes it. A terminated process can lose an unfinished recording. Retention, access control, delivery retries, and storage quotas belong to the host and its storage provider. The published [JSON Schema](../src/recording/invocation-record.schema.json) and `decodeInvocationRecord` from `@typicalday/owenbound/recording/format` give other viewers the same read contract. The decoder checks internal consistency. Use storage access controls to establish who can supply a recording. [Cloudflare execution context](https://developers.cloudflare.com/workers/runtime-apis/context/)
 
 ## Ownership and verification
 

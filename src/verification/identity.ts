@@ -1,6 +1,6 @@
 import { canonicalJson } from './canonical-json.ts';
 
-export const VERIFICATION_IDENTITY_SCHEMA = 'owenflow.verification-identity.v1' as const;
+export const VERIFICATION_IDENTITY_SCHEMA = 'owenbound.verification-identity.v1' as const;
 
 export type Sha256Digest = `sha256:${string}`;
 
@@ -23,8 +23,8 @@ export interface VerificationRuntimeIdentity {
   readonly node: string;
   readonly platform: string;
   readonly arch: string;
-  readonly owenflowVersion: string;
-  readonly owenflowDigest?: Sha256Digest;
+  readonly owenboundVersion: string;
+  readonly owenboundDigest?: Sha256Digest;
   readonly runnerArgs: readonly string[];
 }
 
@@ -48,7 +48,7 @@ const VALID_SUBJECT_KINDS = new Set<string>(['unit', 'acceptance', 'integration'
 const IDENTITY_KEYS = new Set(['schema', 'subject', 'files', 'runtime', 'policyDigest', 'toolVersion']);
 const SUBJECT_KEYS = new Set(['kind', 'suite', 'owner', 'workflows']);
 const FILE_KEYS = new Set(['path', 'role', 'digest']);
-const RUNTIME_KEYS = new Set(['node', 'platform', 'arch', 'owenflowVersion', 'owenflowDigest', 'runnerArgs']);
+const RUNTIME_KEYS = new Set(['node', 'platform', 'arch', 'owenboundVersion', 'owenboundDigest', 'runnerArgs']);
 
 function compareCodeUnits(left: string, right: string): number {
   const limit = Math.min(left.length, right.length);
@@ -188,10 +188,10 @@ function validateRuntime(input: unknown): VerificationRuntimeIdentity {
   const node = assertNonEmptyString(record['node'], 'identity.runtime.node');
   const platform = assertNonEmptyString(record['platform'], 'identity.runtime.platform');
   const arch = assertNonEmptyString(record['arch'], 'identity.runtime.arch');
-  const owenflowVersion = assertNonEmptyString(record['owenflowVersion'], 'identity.runtime.owenflowVersion');
-  let owenflowDigest: Sha256Digest | undefined;
-  if ('owenflowDigest' in record) {
-    owenflowDigest = assertSha256Digest(record['owenflowDigest'], 'identity.runtime.owenflowDigest');
+  const owenboundVersion = assertNonEmptyString(record['owenboundVersion'], 'identity.runtime.owenboundVersion');
+  let owenboundDigest: Sha256Digest | undefined;
+  if ('owenboundDigest' in record) {
+    owenboundDigest = assertSha256Digest(record['owenboundDigest'], 'identity.runtime.owenboundDigest');
   }
   const rawArgs = record['runnerArgs'];
   if (!Array.isArray(rawArgs)) {
@@ -209,8 +209,8 @@ function validateRuntime(input: unknown): VerificationRuntimeIdentity {
     node,
     platform,
     arch,
-    owenflowVersion,
-    ...(owenflowDigest !== undefined ? { owenflowDigest } : {}),
+    owenboundVersion,
+    ...(owenboundDigest !== undefined ? { owenboundDigest } : {}),
     runnerArgs: Object.freeze(runnerArgs),
   });
 }
@@ -245,7 +245,7 @@ export interface VerificationIdentityInput {
 }
 
 /**
- * Construct a normalized, validated, frozen `owenflow.verification-identity.v1` document.
+ * Construct a normalized, validated, frozen `owenbound.verification-identity.v1` document.
  * Sorts `files` by path and `subject.workflows` by UTF-16 code units before validation.
  */
 export function createVerificationIdentity(input: VerificationIdentityInput): VerificationIdentityV1 {

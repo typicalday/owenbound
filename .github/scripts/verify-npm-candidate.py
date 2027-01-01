@@ -96,7 +96,7 @@ def main():
                         for step in (test_step, "Upload the tested package")),
                     "Expected successful package verification and upload steps")
 
-    artifact_name = f"owenflow-tested-package-{event}-{revision}-{attempt}"
+    artifact_name = f"owenbound-tested-package-{event}-{revision}-{attempt}"
     if not legacy:
         artifact_name += "-full"
     pages = json.loads(api(f"{run_path}/artifacts", "--paginate", "--slurp"))
@@ -109,7 +109,7 @@ def main():
     if not legacy or artifact.get("digest"):
         require(artifact.get("digest") == archive_sha256, "Artifact ZIP checksum mismatch")
 
-    filename = f"typicalday-owenflow-{version}.tgz"
+    filename = f"typicalday-owenbound-{version}.tgz"
     expected_files = {filename, "SHA256SUMS"}
     if not legacy:
         expected_files.add("VERIFICATION.txt")
@@ -136,12 +136,12 @@ def main():
                              "-H", "Accept: application/vnd.github.raw+json"))
     for candidate in (manifest, source):
         require(
-            candidate.get("name") == "@typicalday/owenflow"
+            candidate.get("name") == "@typicalday/owenbound"
             and candidate.get("version") == version
             and candidate.get("private", False) is False
-            and candidate.get("repository", {}).get("url") == "git+https://github.com/typicalday/owenflow.git"
+            and candidate.get("repository", {}).get("url") == "git+https://github.com/typicalday/owenbound.git"
             and candidate.get("publishConfig") == {"access": "public", "tag": "next"},
-            "Expected the approved public @typicalday/owenflow RC for next",
+            "Expected the approved public @typicalday/owenbound RC for next",
         )
 
     Path("verified").mkdir()
@@ -149,7 +149,7 @@ def main():
     with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
         print(f"filename={filename}\nsha256={approved}\nversion={version}", file=outputs)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-        print(f"Verified `@typicalday/owenflow@{version}` for `next`.\n", file=summary)
+        print(f"Verified `@typicalday/owenbound@{version}` for `next`.\n", file=summary)
         print(f"- Checks run: [{run_id}, attempt {attempt}]"
               f"(https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt})", file=summary)
         print(f"- Tested commit: `{revision}`\n- Tarball SHA-256: `{approved}`", file=summary)

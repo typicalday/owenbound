@@ -35,8 +35,8 @@ import type {
   RegistryVerifyKeyOptions,
 } from './common.ts';
 
-export const MODULE_MANIFEST_SCHEMA = 'owenflow.module-manifest.v1' as const;
-export const MODULE_MANIFEST_SIGNATURE_PREFIX = 'owenflow.module-manifest.v1\n' as const;
+export const MODULE_MANIFEST_SCHEMA = 'owenbound.module-manifest.v1' as const;
+export const MODULE_MANIFEST_SIGNATURE_PREFIX = 'owenbound.module-manifest.v1\n' as const;
 
 export interface ModuleManifestProvenanceV1 {
   readonly commit: string | null;
@@ -157,7 +157,7 @@ export function manifestPayloadOf(manifest: ModuleManifestPayloadV1): ModuleMani
 
 /**
  * Exact domain-separated message signed by Ed25519:
- * `'owenflow.module-manifest.v1\n' + integrity.digest`
+ * `'owenbound.module-manifest.v1\n' + integrity.digest`
  */
 export function manifestSigningMessage(digest: Sha256Digest): string {
   assertSha256Digest(digest, 'integrity.digest');

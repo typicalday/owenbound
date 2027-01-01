@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { compileWorkflow, defineArtifact, runWorkflow } from '@typicalday/owenflow';
-import { createInvocationRecorder } from '@typicalday/owenflow/recording';
-import { decodeInvocationRecord } from '@typicalday/owenflow/recording/format';
+import { compileWorkflow, defineArtifact, runWorkflow } from '@typicalday/owenbound';
+import { createInvocationRecorder } from '@typicalday/owenbound/recording';
+import { decodeInvocationRecord } from '@typicalday/owenbound/recording/format';
 
 const input = defineArtifact('message', { type: 'string' });
 const workflow = compileWorkflow({ inputs: { message: input }, outputs: { reply: input }, steps: [] });
@@ -18,10 +18,10 @@ assert.ok(!encoded.includes('private-message'));
 
 const cli = process.argv[2];
 if (cli === undefined) {
-  await assert.rejects(import('@typicalday/owenflow-inspect/filesystem'), { code: 'ERR_MODULE_NOT_FOUND' });
-  await assert.rejects(import('@typicalday/owenflow/adapters/filesystem'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+  await assert.rejects(import('@typicalday/owenbound-inspect/filesystem'), { code: 'ERR_MODULE_NOT_FOUND' });
+  await assert.rejects(import('@typicalday/owenbound/adapters/filesystem'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
 } else {
-  const { fileRecordingSink, loadRecording } = await import('@typicalday/owenflow-inspect/filesystem');
+  const { fileRecordingSink, loadRecording } = await import('@typicalday/owenbound-inspect/filesystem');
   const directory = 'recordings';
   await fileRecordingSink(directory).write(record);
   assert.deepEqual(await loadRecording(directory, record.invocationId), record);
@@ -46,7 +46,7 @@ if (cli === undefined) {
     assert.equal(url.searchParams.get('run'), record.invocationId);
     const page = await fetch(url, { signal: deadline });
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /Owenflow Run Inspector/);
+    assert.match(await page.text(), /Owenbound Run Inspector/);
     const saved = await fetch(new URL(`/api/recordings/${record.invocationId}`, url), { signal: deadline });
     assert.equal(saved.status, 200);
     assert.deepEqual(await saved.json(), record);
