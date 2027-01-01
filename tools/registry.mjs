@@ -16,12 +16,18 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import {
+  BundleArchiveError,
+  extractTgzArchiveSafely,
+  packDirectoryToTgz,
+} from './bundle-archive.mjs';
 import {
   ReceiptConflictError,
   ReceiptIntegrityError,
@@ -83,6 +89,9 @@ export const {
 
 export const LOCAL_CATALOG_SCHEMA = 'owenbound.local-catalog.v1';
 export const REGISTRY_REUSE_SCHEMA = 'owenbound.registry-reuse.v1';
+export const LOCKFILE_SCHEMA = 'owenbound.lock.v1';
+export const DEFAULT_LOCKFILE_NAME = 'owenbound.lock.json';
+export const DEFAULT_INSTALL_DIR = '.owenbound/items';
 export const DEFAULT_HTTP_REGISTRY_TIMEOUT_MS = 10_000;
 export const DEFAULT_HTTP_REGISTRY_MAX_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_HTTP_BUNDLE_MAX_BYTES = 10 * 1024 * 1024;
@@ -769,20 +778,29 @@ export class HttpRegistryClient {
     const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const hex = createHash('sha256').update(buf).digest('hex');
     const bundleDigest = `sha256:${hex}`;
-    const url = this.moduleBundleUrl(bundleDigest);
     const contentType = typeof options.contentType === 'string' && options.contentType.trim().length > 0
       ? options.contentType.trim()
       : 'application/gzip';
     if (HEADER_CRLF_PATTERN.test(contentType)) {
       throw new TypeError('Invalid bundle contentType');
     }
-    const response = await this.#request(url, {
-      method: 'PUT',
-      headers: this.#headers({
-        'content-type': contentType,
-      }),
+    // Prefer create-only POST /v1/modules (immutable semantics); fall back to content-addressed PUT if unsupported.
+    const postUrl = `${this.#baseUrl}/v1/modules`;
+    let response = await this.#request(postUrl, {
+      method: 'POST',
+      headers: this.#headers({ 'content-type': contentType }),
       body: buf,
     });
+    let finalUrl = postUrl;
+    if (response.status === 404 || response.status === 405) {
+      await cancelResponseBody(response);
+      finalUrl = this.moduleBundleUrl(bundleDigest);
+      response = await this.#request(finalUrl, {
+        method: 'PUT',
+        headers: this.#headers({ 'content-type': contentType }),
+        body: buf,
+      });
+    }
     await cancelResponseBody(response);
     if (response.status === 200 || response.status === 201 || response.status === 204) {
       return {
@@ -791,7 +809,7 @@ export class HttpRegistryClient {
         sizeBytes: buf.byteLength,
       };
     }
-    throw new RegistryTransportError('HTTP_ERROR', `PUT ${url} failed with HTTP ${response.status}`, { status: response.status });
+    throw new RegistryTransportError('HTTP_ERROR', `Upload ${finalUrl} failed with HTTP ${response.status}`, { status: response.status });
   }
 
   async getModuleBundle(bundleDigest, options = {}) {
@@ -829,7 +847,6 @@ export class HttpRegistryClient {
       throw new RegistryIntegrityError(verified.code, verified.message);
     }
     const clean = verified.manifest;
-    const url = this.manifestUrl(clean.integrity.digest);
     const extraHeaders = {
       'content-type': 'application/json',
       'if-none-match': '*',
@@ -840,14 +857,27 @@ export class HttpRegistryClient {
     if (options.bundleDigest !== undefined) {
       extraHeaders['x-owenbound-bundle-digest'] = assertSha256Digest(options.bundleDigest, 'bundleDigest');
     }
-    const response = await this.#request(url, {
-      method: 'PUT',
+    const bodyText = `${canonicalJson(clean)}\n`;
+    // Prefer create-only POST /v1/manifests; fall back to content-addressed PUT /v1/manifests/:hex if unsupported.
+    const postUrl = `${this.#baseUrl}/v1/manifests`;
+    let response = await this.#request(postUrl, {
+      method: 'POST',
       headers: this.#headers(extraHeaders),
-      body: `${canonicalJson(clean)}\n`,
+      body: bodyText,
     });
-    await cancelResponseBody(response);
+    let finalUrl = postUrl;
+    if (response.status === 404 || response.status === 405) {
+      await cancelResponseBody(response);
+      finalUrl = this.manifestUrl(clean.integrity.digest);
+      response = await this.#request(finalUrl, {
+        method: 'PUT',
+        headers: this.#headers(extraHeaders),
+        body: bodyText,
+      });
+    }
 
     if (response.status === 200 || response.status === 201 || response.status === 204) {
+      await cancelResponseBody(response);
       return {
         status: response.status === 200 ? 'existing' : 'written',
         manifestDigest: clean.integrity.digest,
@@ -856,7 +886,8 @@ export class HttpRegistryClient {
     }
 
     if (response.status === 409 || response.status === 412) {
-      let existing;
+      const detail = await readBoundedResponseText(response, Math.min(this.#maxBytes, 64 * 1024), finalUrl).catch(() => '');
+      let existing = null;
       try {
         existing = await this.getManifest(clean.integrity.digest);
       } catch (error) {
@@ -867,7 +898,7 @@ export class HttpRegistryClient {
       }
       if (existing === null || !manifestsEquivalentForPut(existing, clean)) {
         throw new RegistryConflictError(
-          `Existing remote manifest for ${clean.integrity.digest} differs and will not be overwritten`,
+          detail || `Module revision ${clean.moduleId}@${clean.revision} is immutable and conflicts with an existing release`,
           { digest: clean.integrity.digest },
         );
       }
@@ -878,7 +909,12 @@ export class HttpRegistryClient {
       };
     }
 
-    throw new RegistryTransportError('HTTP_ERROR', `PUT ${url} failed with HTTP ${response.status}`, { status: response.status });
+    const errText = await readBoundedResponseText(response, Math.min(this.#maxBytes, 16 * 1024), finalUrl).catch(() => '');
+    throw new RegistryTransportError(
+      'HTTP_ERROR',
+      `Publish ${finalUrl} failed with HTTP ${response.status}${errText ? `: ${errText}` : ''}`,
+      { status: response.status },
+    );
   }
 
   async publishRelease(manifest, options = {}) {
@@ -1170,9 +1206,11 @@ function usageText() {
     'Usage: owenbound-registry <command> [options]',
     '',
     'Commands:',
-    '  publish   Create/sign/publish a ModuleManifestV1 (and optional bundle & receipts) to a local or remote registry',
-    '  fetch     Download and cryptographically verify a module manifest, receipts, and immutable bundle',
-    '  search    Search an authenticated remote module catalog (owenbound.catalog.v1)',
+    '  publish   Create/sign/publish a workflow, step, or artifact (with --dir or --bundle-file & receipts)',
+    '  grab      Download, verify (signature, receipts, SHA-256), extract locally, and pin in owenbound.lock.json',
+    '  sync      Reproduce all pinned items from owenbound.lock.json with strict cryptographic verification',
+    '  fetch     Download and cryptographically verify a manifest, receipts, and immutable bundle',
+    '  search    Search an authenticated remote registry catalog (owenbound.catalog.v1)',
     '  verify    Verify a ModuleManifestV1, ReleaseCatalogEntryV1, and optionally referenced verification receipts',
     '  query     Query manifests, catalog releases, or deterministic reverse dependencies (--reverse-deps)',
     '  reuse     Evaluate fail-closed verification receipt reuse for a manifest or identity digest list',
@@ -1220,8 +1258,24 @@ async function handlePublish(values, context) {
 
   let bundleBytes = null;
   let bundleDigest = undefined;
+  let packedFiles = null;
   let contentDigestFromFlags = values['content-digest'];
-  if (values['bundle-file']) {
+  if (values.dir && values['bundle-file']) {
+    throw new Error('Provide either --dir or --bundle-file, not both');
+  }
+  if (values.dir) {
+    const packed = packDirectoryToTgz(resolvePath(cwd, values.dir));
+    bundleBytes = packed.bytes;
+    bundleDigest = packed.sha256;
+    packedFiles = packed.files;
+    if (contentDigestFromFlags && contentDigestFromFlags !== bundleDigest) {
+      throw new RegistryIntegrityError(
+        'bundle-digest-mismatch',
+        `--content-digest (${contentDigestFromFlags}) does not match SHA-256 of packed --dir (${bundleDigest})`,
+      );
+    }
+    contentDigestFromFlags = bundleDigest;
+  } else if (values['bundle-file']) {
     const bundlePath = resolvePath(cwd, values['bundle-file']);
     bundleBytes = readRegularFileBytesNoFollow(bundlePath, 'Module bundle file');
     bundleDigest = `sha256:${createHash('sha256').update(bundleBytes).digest('hex')}`;
@@ -1381,7 +1435,7 @@ async function handlePublish(values, context) {
     signed: manifest.signature !== undefined,
     ...(manifest.signature ? { keyId: manifest.signature.keyId } : {}),
     ...(published !== null ? { status: published.status, epoch: published.epoch, entry: published.entry } : {}),
-    ...(uploadedBundle !== null ? { bundle: uploadedBundle } : {}),
+    ...(uploadedBundle !== null ? { bundle: { ...uploadedBundle, ...(packedFiles ? { files: packedFiles } : {}) } } : {}),
     ...(uploadedReceipts.length > 0 ? { receipts: uploadedReceipts } : {}),
     manifest,
   };
@@ -2199,6 +2253,332 @@ async function handleFetch(values, context) {
   return { exitCode: 0, result: output };
 }
 
+function sanitizeInstallSegment(value, label) {
+  const safe = String(value).replace(/[^a-zA-Z0-9._-]+/gu, '_');
+  if (!safe || safe === '.' || safe === '..') {
+    throw new Error(`Invalid ${label} for local install path: ${value}`);
+  }
+  return safe;
+}
+
+function readLockfile(lockfilePath) {
+  const raw = readRegularFileNoFollow(lockfilePath, 'Owenbound lockfile', { allowMissing: true });
+  if (raw === null) {
+    return { schema: LOCKFILE_SCHEMA, items: {} };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new RegistryIntegrityError('corrupt-lockfile', `Lockfile is not valid JSON (${lockfilePath}): ${error.message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.schema !== LOCKFILE_SCHEMA || !parsed.items || typeof parsed.items !== 'object' || Array.isArray(parsed.items)) {
+    throw new RegistryIntegrityError('invalid-lockfile', `Unsupported or invalid lockfile schema at ${lockfilePath}`);
+  }
+  return parsed;
+}
+
+function writeLockfile(lockfilePath, lock) {
+  const sortedItems = {};
+  for (const key of Object.keys(lock.items).sort()) {
+    sortedItems[key] = lock.items[key];
+  }
+  const normalized = {
+    schema: LOCKFILE_SCHEMA,
+    items: sortedItems,
+  };
+  ensurePrivateDirectory(dirname(lockfilePath), { recursive: true });
+  writeAtomicPrivateFile(lockfilePath, Buffer.from(`${JSON.stringify(normalized, null, 2)}\n`, 'utf8'));
+}
+
+async function resolveAndDownloadVerifiedBundle(values, context, commandName) {
+  const { cwd, env, fetchImpl } = context;
+  const backend = buildRegistryBackend(values, context);
+  if (!backend) {
+    throw new Error(`${commandName} requires --registry-dir <dir> or --registry-url <url>`);
+  }
+  const verifyKey = values['verify-key'] ? loadEd25519PublicKey(resolvePath(cwd, values['verify-key'])) : null;
+  const verifyOpts = {
+    crypto: nodeReceiptCrypto,
+    ...(verifyKey ? { publicKey: verifyKey.publicKey } : {}),
+    ...(values['expected-key-id'] ? { expectedKeyId: values['expected-key-id'] } : {}),
+    ...(values['require-signature'] ? { requireSignature: true } : {}),
+  };
+
+  let targetDigest = values.digest;
+  let catalogBundleDigest = null;
+  let lifecycleStatus = null;
+
+  if (!targetDigest) {
+    if (!values['module-id'] || !values.revision) {
+      throw new Error(`${commandName} requires --digest <sha256:...> or both --module-id and --revision`);
+    }
+    if (backend.kind === 'local') {
+      const release = await backend.store.getRelease(values['module-id'], values.revision);
+      if (!release.entry) {
+        return { ok: false, code: 'not-found', message: `Release ${values['module-id']}@${values.revision} not found` };
+      }
+      targetDigest = release.entry.manifestDigest;
+      lifecycleStatus = release.entry.status === 'yanked' ? 'revoked' : release.entry.status;
+    } else {
+      const catalog = await backend.client.searchCatalog({
+        q: values['module-id'],
+        ...(values.org ? { org: values.org } : {}),
+        ...(values.project ? { project: values.project } : {}),
+        includeRevoked: true,
+      });
+      const match = catalog.items.find(
+        (i) => i.moduleId === values['module-id'] && i.revision === values.revision,
+      );
+      if (!match) {
+        return { ok: false, code: 'not-found', message: `Release ${values['module-id']}@${values.revision} not found` };
+      }
+      targetDigest = match.manifestDigest;
+      catalogBundleDigest = match.bundleDigest || null;
+      lifecycleStatus = match.status || null;
+    }
+  }
+
+  let manifest;
+  if (backend.kind === 'local') {
+    manifest = await backend.store.getManifest(targetDigest, verifyOpts);
+  } else {
+    const res = await backend.client.getManifestWithMetadata(targetDigest, verifyOpts);
+    if (res) {
+      manifest = res.manifest;
+      if (res.lifecycleStatus) lifecycleStatus = res.lifecycleStatus;
+    } else {
+      manifest = null;
+    }
+  }
+
+  if (!manifest) {
+    return { ok: false, code: 'not-found', message: `Manifest ${targetDigest} not found` };
+  }
+
+  if (lifecycleStatus === 'revoked' && !values['allow-revoked']) {
+    return {
+      ok: false,
+      code: 'manifest-revoked',
+      message: `Manifest ${manifest.moduleId}@${manifest.revision} (${manifest.integrity.digest}) is revoked; pass --allow-revoked to override`,
+      moduleId: manifest.moduleId,
+      revision: manifest.revision,
+      manifestDigest: manifest.integrity.digest,
+    };
+  }
+
+  let receiptChecks = null;
+  if (values['verify-receipts']) {
+    const defaultLocalDir = backend.kind === 'local' ? backend.store.receiptStore.rootDir : undefined;
+    const defaultRemoteUrl = backend.kind === 'remote' ? backend.client.baseUrl : undefined;
+    const configured = buildReceiptStoreForCli(values, { cwd, env, fetchImpl, defaultLocalDir, defaultRemoteUrl });
+    const lookupOpts = {
+      ...(verifyKey ? { publicKey: verifyKey.publicKey } : {}),
+      ...(values['expected-key-id'] ? { expectedKeyId: values['expected-key-id'] } : {}),
+      ...(values['require-signature'] ? { requireSignature: true } : {}),
+    };
+    const verifiedReceipts = [];
+    const failedReceipts = [];
+    for (const digest of manifest.receiptDigests) {
+      const lookup = await configured.store.lookup(digest, lookupOpts);
+      if (lookup.status === 'hit') {
+        verifiedReceipts.push({ identityDigest: digest, receiptDigest: lookup.receipt.integrity.digest, keyId: lookup.keyId ?? null });
+      } else {
+        failedReceipts.push({ identityDigest: digest, reason: lookup.reason, message: lookup.message });
+      }
+    }
+    receiptChecks = { verified: verifiedReceipts, failed: failedReceipts };
+    if (failedReceipts.length > 0) {
+      return {
+        ok: false,
+        code: 'receipt-verification-failed',
+        message: `${failedReceipts.length} referenced verification receipt(s) failed verification`,
+        moduleId: manifest.moduleId,
+        revision: manifest.revision,
+        manifestDigest: manifest.integrity.digest,
+        receipts: receiptChecks,
+      };
+    }
+  }
+
+  const bundleDigest = values['expected-bundle-digest'] || catalogBundleDigest || manifest.contentDigest;
+  if (values['expected-bundle-digest'] && manifest.contentDigest !== values['expected-bundle-digest'] && catalogBundleDigest !== values['expected-bundle-digest']) {
+    throw new RegistryIntegrityError(
+      'bundle-digest-mismatch',
+      `Pinned bundle digest ${values['expected-bundle-digest']} does not match manifest contentDigest ${manifest.contentDigest}`,
+    );
+  }
+  const fetchedBundle = backend.kind === 'local'
+    ? await backend.store.getModuleBundle(bundleDigest)
+    : await backend.client.getModuleBundle(bundleDigest);
+
+  if (!fetchedBundle) {
+    return {
+      ok: false,
+      code: 'bundle-not-found',
+      message: `Hosted immutable bundle ${bundleDigest} not found`,
+      moduleId: manifest.moduleId,
+      revision: manifest.revision,
+      manifestDigest: manifest.integrity.digest,
+      bundleDigest,
+    };
+  }
+
+  return {
+    ok: true,
+    backend,
+    manifest,
+    fetchedBundle,
+    lifecycleStatus: lifecycleStatus ?? 'active',
+    receiptChecks,
+  };
+}
+
+function materializeExtractedBundle(cwd, installBaseDir, manifest, bundleBytes) {
+  const safeMod = sanitizeInstallSegment(manifest.moduleId, 'moduleId');
+  const safeRev = sanitizeInstallSegment(manifest.revision, 'revision');
+  const targetDir = resolve(cwd, installBaseDir, safeMod, safeRev);
+  const parentDir = dirname(targetDir);
+  ensurePrivateDirectory(parentDir, { recursive: true });
+
+  const stageDir = join(parentDir, `.stage-${safeRev}-${process.pid}-${randomBytes(6).toString('hex')}`);
+  try {
+    const extracted = extractTgzArchiveSafely(bundleBytes, stageDir);
+    writeAtomicPrivateFile(
+      join(stageDir, '.owenbound-manifest.json'),
+      Buffer.from(`${canonicalJson(manifest)}\n`, 'utf8'),
+    );
+    if (existsSync(targetDir)) {
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+    renameSync(stageDir, targetDir);
+    return { targetDir, extracted };
+  } catch (error) {
+    rmSync(stageDir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function handleGrab(values, context) {
+  const { cwd } = context;
+  const resolved = await resolveAndDownloadVerifiedBundle(values, context, 'grab');
+  if (!resolved.ok) {
+    const output = { ...resolved, command: 'grab' };
+    if (values.json) context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+    else context.writeStderr(`${output.message}\n`);
+    return { exitCode: 1, result: output };
+  }
+
+  const { backend, manifest, fetchedBundle, lifecycleStatus, receiptChecks } = resolved;
+  const installBaseDir = values['install-dir'] || DEFAULT_INSTALL_DIR;
+  const { targetDir, extracted } = materializeExtractedBundle(cwd, installBaseDir, manifest, fetchedBundle.bytes);
+  const relInstallPath = relative(cwd, targetDir).split('\\').join('/');
+
+  let lockfilePath = null;
+  if (!values['no-lockfile']) {
+    lockfilePath = resolvePath(cwd, values.lockfile || DEFAULT_LOCKFILE_NAME);
+    const lock = readLockfile(lockfilePath);
+    const key = `${manifest.moduleId}@${manifest.revision}`;
+    lock.items[key] = {
+      moduleId: manifest.moduleId,
+      revision: manifest.revision,
+      kind: manifest.kind,
+      ...(backend.kind === 'remote' ? { registryUrl: backend.client.baseUrl } : { registryDir: relative(cwd, backend.store.rootDir) || '.' }),
+      manifestDigest: manifest.integrity.digest,
+      bundleDigest: fetchedBundle.bundleDigest,
+      signingKeyId: manifest.signature?.keyId ?? null,
+      receiptDigests: [...manifest.receiptDigests],
+      installPath: relInstallPath,
+    };
+    writeLockfile(lockfilePath, lock);
+  }
+
+  const output = {
+    ok: true,
+    command: 'grab',
+    moduleId: manifest.moduleId,
+    revision: manifest.revision,
+    kind: manifest.kind,
+    manifestDigest: manifest.integrity.digest,
+    bundleDigest: fetchedBundle.bundleDigest,
+    lifecycleStatus,
+    installPath: relInstallPath,
+    extractedFiles: extracted.files,
+    ...(lockfilePath ? { lockfile: relative(cwd, lockfilePath) || DEFAULT_LOCKFILE_NAME } : {}),
+    ...(receiptChecks ? { receipts: receiptChecks } : {}),
+  };
+  if (values.json) {
+    context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+  } else {
+    context.writeStdout(
+      `Grabbed ${manifest.moduleId}@${manifest.revision} (${manifest.kind}, ${extracted.fileCount} files) -> ${relInstallPath}\n`,
+    );
+  }
+  return { exitCode: 0, result: output };
+}
+
+async function handleSync(values, context) {
+  const { cwd } = context;
+  const lockfilePath = resolvePath(cwd, values.lockfile || DEFAULT_LOCKFILE_NAME);
+  if (!existsSync(lockfilePath)) {
+    throw new Error(`Lockfile not found: ${lockfilePath}`);
+  }
+  const lock = readLockfile(lockfilePath);
+  const keys = Object.keys(lock.items).sort();
+  const synced = [];
+  const installBaseDir = values['install-dir'] || DEFAULT_INSTALL_DIR;
+
+  for (const key of keys) {
+    const entry = lock.items[key];
+    const itemValues = {
+      ...values,
+      'registry-url': values['registry-url'] || entry.registryUrl,
+      'registry-dir': values['registry-dir'] || (!entry.registryUrl ? entry.registryDir : undefined),
+      digest: entry.manifestDigest,
+      'expected-bundle-digest': entry.bundleDigest,
+      'module-id': entry.moduleId,
+      revision: entry.revision,
+    };
+    const resolved = await resolveAndDownloadVerifiedBundle(itemValues, context, 'sync');
+    if (!resolved.ok) {
+      const output = { ok: false, command: 'sync', failedItem: key, ...resolved, synced };
+      if (values.json) context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+      else context.writeStderr(`Sync failed for ${key}: ${resolved.message}\n`);
+      return { exitCode: 1, result: output };
+    }
+    const { manifest, fetchedBundle, receiptChecks } = resolved;
+    const { targetDir, extracted } = materializeExtractedBundle(cwd, installBaseDir, manifest, fetchedBundle.bytes);
+    const relInstallPath = relative(cwd, targetDir).split('\\').join('/');
+    synced.push({
+      moduleId: manifest.moduleId,
+      revision: manifest.revision,
+      kind: manifest.kind,
+      manifestDigest: manifest.integrity.digest,
+      bundleDigest: fetchedBundle.bundleDigest,
+      installPath: relInstallPath,
+      fileCount: extracted.fileCount,
+      ...(receiptChecks ? { receiptsVerified: receiptChecks.verified.length } : {}),
+    });
+  }
+
+  const output = {
+    ok: true,
+    command: 'sync',
+    lockfile: relative(cwd, lockfilePath) || DEFAULT_LOCKFILE_NAME,
+    count: synced.length,
+    items: synced,
+  };
+  if (values.json) {
+    context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+  } else {
+    context.writeStdout(`Synced ${synced.length} pinned item(s) from ${output.lockfile}\n`);
+    for (const item of synced) {
+      context.writeStdout(`  ✓ ${item.moduleId}@${item.revision} (${item.kind}, ${item.fileCount} files) -> ${item.installPath}\n`);
+    }
+  }
+  return { exitCode: 0, result: output };
+}
+
 export async function runRegistryCli(argv, options = {}) {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
@@ -2230,9 +2610,13 @@ export async function runRegistryCli(argv, options = {}) {
       kind: { type: 'string' },
       'content-digest': { type: 'string' },
       'content-file': { type: 'string' },
+      dir: { type: 'string' },
       'bundle-file': { type: 'string' },
       'bundle-content-type': { type: 'string' },
       description: { type: 'string' },
+      'install-dir': { type: 'string' },
+      lockfile: { type: 'string' },
+      'no-lockfile': { type: 'boolean' },
       'out-bundle': { type: 'string' },
       'out-manifest': { type: 'string' },
       'out-dir': { type: 'string' },
@@ -2276,6 +2660,10 @@ export async function runRegistryCli(argv, options = {}) {
   switch (command) {
     case 'publish':
       return handlePublish(values, context);
+    case 'grab':
+      return handleGrab(values, context);
+    case 'sync':
+      return handleSync(values, context);
     case 'fetch':
       return handleFetch(values, context);
     case 'search':
@@ -2294,6 +2682,7 @@ export async function runRegistryCli(argv, options = {}) {
 }
 
 export {
+  BundleArchiveError,
   ReceiptConflictError,
   ReceiptIntegrityError,
   ReceiptStorePathError,
@@ -2301,7 +2690,9 @@ export {
   assertSha256Digest,
   canonicalJson,
   extractSha256Hex,
+  extractTgzArchiveSafely,
   isSha256Digest,
+  packDirectoryToTgz,
 };
 
 function isDirectInvocation() {

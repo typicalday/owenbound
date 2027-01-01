@@ -1043,7 +1043,7 @@ try {
       const source = file.slice('dist/'.length).replace(/\.(?:js|d\.ts)$/u, '.ts');
       assert.ok(existsSync(join(root, source)), `Packed build output has no current source: ${file}`);
     }
-    assert.match(file, /^(?:README\.md|LICENSE|package\.json|dist\/src\/(?:core|recording|adapters\/r2|adapters\/dynamic-worker|verification|registry|rollout|dynamic)\/.+\.(?:js|d\.ts)|tools\/(?:adapter-isolation|application-isolation|check|check-selection|declaration-isolation|npm-dependency-tree|receipt-closure|receipt-store|registry|test-isolation|policy|step-boundaries|step-dependency-report|step-scope)\.mjs)$/);
+    assert.match(file, /^(?:README\.md|LICENSE|package\.json|dist\/src\/(?:core|recording|adapters\/r2|adapters\/dynamic-worker|verification|registry|rollout|dynamic)\/.+\.(?:js|d\.ts)|tools\/(?:adapter-isolation|application-isolation|bundle-archive|check|check-selection|declaration-isolation|npm-dependency-tree|receipt-closure|receipt-store|registry|test-isolation|policy|step-boundaries|step-dependency-report|step-scope)\.mjs)$/);
   }
   for (const target of Object.values(pkg.exports)) {
     if (typeof target === 'string') {

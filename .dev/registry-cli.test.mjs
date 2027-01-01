@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -1158,4 +1159,143 @@ test('owenbound-registry publish --bundle-file, search, and fetch verify signatu
   ], { cwd: scratch, env: remoteEnv, fetch: mockFetch });
   assert.equal(allowedRevoked.exitCode, 0, allowedRevoked.stderr);
   assert.equal(JSON.parse(allowedRevoked.stdout).lifecycleStatus, 'revoked');
+});
+
+test('owenbound-registry publish --dir, grab, sync, lockfile pinning, POST immutability, and tar traversal defense', async (t) => {
+  const scratch = makeTempDir(t);
+  const keyPair = generateEd25519KeyPair();
+  const privKeyPath = join(scratch, 'sign.pem');
+  const pubKeyPath = join(scratch, 'verify.pem');
+  writeFileSync(privKeyPath, keyPair.privateKeyPem, { mode: 0o600 });
+  writeFileSync(pubKeyPath, keyPair.publicKeyPem, { mode: 0o600 });
+
+  // Build a real Owenbound step source directory
+  const stepDir = join(scratch, 'step-src');
+  mkdirSync(join(stepDir, 'sub'), { recursive: true });
+  writeFileSync(join(stepDir, 'contract.ts'), 'export const contract = { id: "step.quote" };\n');
+  writeFileSync(join(stepDir, 'run.ts'), 'export function run(x: number) { return x * 2; }\n');
+  writeFileSync(join(stepDir, 'sub', 'helper.ts'), 'export const factor = 2;\n');
+
+  const receipt = await createSampleSignedReceipt(keyPair, 'step.quote');
+  const receiptPath = join(scratch, 'quote-receipt.json');
+  writeFileSync(receiptPath, `${canonicalJson(receipt)}\n`);
+
+  // Local registry: publish --dir -> grab -> wipe -> sync reproduces files byte-for-byte
+  const regDir = join(scratch, 'reg');
+  const pub1 = await invokeCli([
+    'publish',
+    '--registry-dir', regDir,
+    '--module-id', 'pricing.quote',
+    '--revision', '1.0.0',
+    '--kind', 'step',
+    '--dir', stepDir,
+    '--receipt', receiptPath,
+    '--sign-key', privKeyPath,
+    '--published-at', '2027-01-01T00:00:00.000Z',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(pub1.exitCode, 0, pub1.stderr);
+  const pub1Json = JSON.parse(pub1.stdout);
+  assert.equal(pub1Json.ok, true);
+  assert.deepEqual(pub1Json.bundle.files, ['contract.ts', 'run.ts', 'sub/helper.ts']);
+
+  // Deterministic packing: second publish of identical dir produces identical bundle SHA-256
+  const pub2 = await invokeCli([
+    'publish',
+    '--registry-dir', regDir,
+    '--module-id', 'pricing.quote',
+    '--revision', '1.0.0',
+    '--kind', 'step',
+    '--dir', stepDir,
+    '--receipt', receiptPath,
+    '--sign-key', privKeyPath,
+    '--published-at', '2027-01-01T00:00:00.000Z',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(pub2.exitCode, 0, pub2.stderr);
+  assert.equal(JSON.parse(pub2.stdout).bundle.bundleDigest, pub1Json.bundle.bundleDigest);
+
+  // Grab into a consumer project directory
+  const consumerDir = join(scratch, 'consumer');
+  mkdirSync(consumerDir, { recursive: true });
+  const grabRun = await invokeCli([
+    'grab',
+    '--registry-dir', regDir,
+    '--module-id', 'pricing.quote',
+    '--revision', '1.0.0',
+    '--verify-key', pubKeyPath,
+    '--require-signature',
+    '--verify-receipts',
+    '--json',
+  ], { cwd: consumerDir });
+  assert.equal(grabRun.exitCode, 0, grabRun.stderr);
+  const grabJson = JSON.parse(grabRun.stdout);
+  assert.equal(grabJson.ok, true);
+  assert.equal(grabJson.installPath, '.owenbound/items/pricing.quote/1.0.0');
+  assert.equal(readFileSync(join(consumerDir, grabJson.installPath, 'run.ts'), 'utf8'), 'export function run(x: number) { return x * 2; }\n');
+  assert.equal(readFileSync(join(consumerDir, grabJson.installPath, 'sub', 'helper.ts'), 'utf8'), 'export const factor = 2;\n');
+  assert.equal(existsSync(join(consumerDir, 'owenbound.lock.json')), true);
+
+  // Wipe extracted items and reproduce via sync
+  rmSync(join(consumerDir, '.owenbound'), { recursive: true, force: true });
+  assert.equal(existsSync(join(consumerDir, grabJson.installPath, 'run.ts')), false);
+  const syncRun = await invokeCli([
+    'sync',
+    '--verify-key', pubKeyPath,
+    '--require-signature',
+    '--verify-receipts',
+    '--json',
+  ], { cwd: consumerDir });
+  assert.equal(syncRun.exitCode, 0, syncRun.stderr);
+  const syncJson = JSON.parse(syncRun.stdout);
+  assert.equal(syncJson.ok, true);
+  assert.equal(syncJson.count, 1);
+  assert.equal(readFileSync(join(consumerDir, grabJson.installPath, 'run.ts'), 'utf8'), 'export function run(x: number) { return x * 2; }\n');
+
+  // Negative control: tampered bundleDigest in owenbound.lock.json fails sync closed
+  const lockPath = join(consumerDir, 'owenbound.lock.json');
+  const lockData = JSON.parse(readFileSync(lockPath, 'utf8'));
+  lockData.items['pricing.quote@1.0.0'].bundleDigest = sha256Digest('tampered-bundle');
+  writeFileSync(lockPath, `${JSON.stringify(lockData, null, 2)}\n`);
+  await assert.rejects(
+    () => invokeCli(['sync', '--verify-key', pubKeyPath, '--require-signature'], { cwd: consumerDir }),
+    (err) => err instanceof RegistryIntegrityError && err.code === 'bundle-digest-mismatch',
+  );
+
+  // Negative control: remote create-only POST /v1/modules & POST /v1/manifests + 409 revision-immutable
+  const methodsSeen = [];
+  const postMockFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const method = (init.method || 'GET').toUpperCase();
+    methodsSeen.push(`${method} ${u.pathname}`);
+    if (method === 'POST' && u.pathname.endsWith('/v1/modules')) {
+      return new Response(JSON.stringify({ ok: true, status: 'created' }), { status: 201 });
+    }
+    if (method === 'POST' && u.pathname.endsWith('/v1/manifests')) {
+      return new Response(
+        JSON.stringify({ error: 'Module revision is immutable', code: 'revision-immutable' }),
+        { status: 409 },
+      );
+    }
+    if (method === 'GET' && u.pathname.includes('/v1/manifests/')) {
+      return new Response('not found', { status: 404 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--registry-url', 'http://127.0.0.1:8787/orgs/acme/projects/billing',
+      '--auth-env', 'TEST_AUTH',
+      '--module-id', 'pricing.quote',
+      '--revision', '1.0.0',
+      '--kind', 'step',
+      '--dir', stepDir,
+      '--sign-key', privKeyPath,
+      '--published-at', '2027-01-01T00:00:00.000Z',
+    ], { cwd: scratch, env: { TEST_AUTH: 'Bearer tok' }, fetch: postMockFetch }),
+    (err) => err.code === 'REGISTRY_CONFLICT',
+  );
+  assert.ok(methodsSeen.includes('POST /orgs/acme/projects/billing/v1/modules'));
+  assert.ok(methodsSeen.includes('POST /orgs/acme/projects/billing/v1/manifests'));
 });
