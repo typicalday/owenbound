@@ -45,7 +45,7 @@ function resolveInventoryStep(step, app, hasStep) {
 }
 
 async function lint([root = process.cwd(), ...extra], app) {
-  if (extra.length > 0) throw new Error('Usage: owenflow-policy lint [--app <root-rel>] [application-root]');
+  if (extra.length > 0) throw new Error('Usage: owenbound-policy lint [--app <root-rel>] [application-root]');
   let target = root;
   if (app !== undefined) {
     const toplevel = gitToplevel(root);
@@ -56,12 +56,12 @@ async function lint([root = process.cwd(), ...extra], app) {
   }
   const { lintApplication } = await import('./application-isolation.mjs');
   assertPassed(lintApplication(target));
-  console.log('Owenflow application isolation passed.');
+  console.log('Owenbound application isolation passed.');
 }
 
 async function scope([candidate, base, step, ...extra], app) {
   if (extra.length > 0 || !candidate || !base || !isSourcePath(step)) {
-    throw new Error('Usage: owenflow-policy [--app <root-rel>] <candidate-checkout-root> <approved-base-commit-sha> <exact-step-path>');
+    throw new Error('Usage: owenbound-policy [--app <root-rel>] <candidate-checkout-root> <approved-base-commit-sha> <exact-step-path>');
   }
   const root = approvedCheckout(candidate, base);
   const appScope = resolveAppScope(root, app);
@@ -91,12 +91,12 @@ async function scope([candidate, base, step, ...extra], app) {
     const { inspectFile } = await import('./step-boundaries.mjs');
     assertPassed(inspectFile(join(appScope.appRoot, appStep), appScope.appRoot, {
       allowedImports: new Set([
-        specifier, specifier.replace(/\.ts$/u, '.js'), '@typicalday/owenflow/step-api',
+        specifier, specifier.replace(/\.ts$/u, '.js'), '@typicalday/owenbound/step-api',
       ]),
       step: true,
     }));
   }
-  console.log(`Owenflow policy passed for ${repoStep} against ${base}.`);
+  console.log(`Owenbound policy passed for ${repoStep} against ${base}.`);
 }
 
 async function main() {

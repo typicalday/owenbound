@@ -31,7 +31,7 @@ function lock(version) {
 }
 
 function fixture(t, app = '') {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-step-dependency-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-step-dependency-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', [
     '-c', 'user.name=Report Owner', '-c', 'user.email=owner@example.test', '-c', 'commit.gpgSign=false', ...args,
@@ -42,7 +42,7 @@ function fixture(t, app = '') {
     writeFileSync(file, typeof contents === 'string' ? contents : JSON.stringify(contents));
   };
   const source = (path, contents) => write(join(app, path), contents);
-  source('.owenflow-policy.json', inventory);
+  source('.owenbound-policy.json', inventory);
   source(step, "import { format } from './helper.js';\nexport const run = () => format('data');\n");
   source(helper, "import { format } from 'formatter';\n");
   source(unrelated, "import type { Formatter } from 'formatter';\n");
@@ -238,7 +238,7 @@ test('supports trusted --app <root-rel> mapping for embedded apps while isolatin
   const app = 'apps/orders';
   const sibling = 'apps/billing';
   const { root, write, commit } = fixture(t, app);
-  write(`${sibling}/.owenflow-policy.json`, inventory);
+  write(`${sibling}/.owenbound-policy.json`, inventory);
   write(`${sibling}/${step}`, "import { format } from './helper.js';\nexport const run = () => format('billing');\n");
   write(`${sibling}/${helper}`, "import { format } from 'formatter';\n");
   write(`${sibling}/${unrelated}`, "import type { Formatter } from 'formatter';\n");

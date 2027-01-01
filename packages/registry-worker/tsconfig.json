@@ -19,7 +19,7 @@
     "skipLibCheck": true,
     "types": [],
     "paths": {
-      "@typicalday/owenflow/verification": [
+      "@typicalday/owenbound/verification": [
         "../../src/verification/index.ts"
       ]
     }

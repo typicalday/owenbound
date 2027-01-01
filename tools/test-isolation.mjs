@@ -162,7 +162,7 @@ export function inspectUnit(module, modules, steps) {
   const isFramework = (node, names) => {
     const binding = importedBinding(node);
     return Boolean(binding &&
-      (binding.external === '@typicalday/owenflow' || binding.external === '@typicalday/owenflow/step-api') &&
+      (binding.external === '@typicalday/owenbound' || binding.external === '@typicalday/owenbound/step-api') &&
       names.includes(binding.name));
   };
   const isOwnerContract = (node) => {
@@ -429,7 +429,7 @@ export function inspectUnit(module, modules, steps) {
     }
     if (ts.isIdentifier(node) && !isNonReferenceIdentifier(node)) {
       const binding = importedBinding(node);
-      if (binding && (binding.external === '@typicalday/owenflow' || binding.external === '@typicalday/owenflow/step-api') &&
+      if (binding && (binding.external === '@typicalday/owenbound' || binding.external === '@typicalday/owenbound/step-api') &&
           frameworkCallOnly.has(binding.name)) {
         const directCall = binding.name === 'StepDefinition'
           ? ts.isNewExpression(node.parent) && node.parent.expression === node

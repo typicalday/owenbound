@@ -62,22 +62,22 @@
     "hosts": [
       {
         "path": "hosts/recording.ts",
-        "imports": ["@typicalday/owenflow/recording", "../workflows/order/workflow.ts"]
+        "imports": ["@typicalday/owenbound/recording", "../workflows/order/workflow.ts"]
       },
       {
         "path": "hosts/http.ts",
-        "imports": ["@typicalday/owenflow", "hono", "../create-order.ts", "./recording.ts"],
-        "typeImports": ["@typicalday/owenflow/recording"]
+        "imports": ["@typicalday/owenbound", "hono", "../create-order.ts", "./recording.ts"],
+        "typeImports": ["@typicalday/owenbound/recording"]
       },
       {
         "path": "hosts/cli.ts",
-        "imports": ["node:fs", "node:url", "@typicalday/owenflow", "../create-order.ts", "./recording.ts"],
-        "typeImports": ["@typicalday/owenflow/recording"]
+        "imports": ["node:fs", "node:url", "@typicalday/owenbound", "../create-order.ts", "./recording.ts"],
+        "typeImports": ["@typicalday/owenbound/recording"]
       },
       {
         "path": "hosts/recording-demo.mjs",
         "imports": [
-          "node:events", "node:http", "node:os", "node:path", "node:stream", "@typicalday/owenflow-inspect/filesystem",
+          "node:events", "node:http", "node:os", "node:path", "node:stream", "@typicalday/owenbound-inspect/filesystem",
           "./capture-profiles.mjs", "./cli.ts", "./http.ts"
         ]
       },

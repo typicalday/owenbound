@@ -1,4 +1,4 @@
-import type { JsonSchema } from '@typicalday/owenflow/artifact';
+import type { JsonSchema } from '@typicalday/owenbound/artifact';
 
 export const destinationSchema = { enum: ['metro', 'regional'] } as const;
 export const serviceSchema = { enum: ['standard', 'express'] } as const;

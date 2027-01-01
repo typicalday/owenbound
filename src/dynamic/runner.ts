@@ -278,7 +278,7 @@ export function createVerifiedDynamicRunner(
 }
 
 /**
- * Define a standard Owenflow `StepDefinition` backed by a WeakMap-verified `VerifiedModuleBundle`.
+ * Define a standard Owenbound `StepDefinition` backed by a WeakMap-verified `VerifiedModuleBundle`.
  * Validates the WeakMap verification brand immediately at definition time and again on every invocation.
  */
 export function defineVerifiedDynamicStep<const Inputs extends ArtifactMap, const Outputs extends ArtifactMap>(

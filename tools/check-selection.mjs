@@ -8,10 +8,10 @@ import { join, posix } from 'node:path';
 const stepScopeUrl = new URL('./step-scope.mjs', import.meta.url);
 const stepScopeModule = existsSync(stepScopeUrl) ? await import(stepScopeUrl.href) : null;
 
-export const verificationPlanSchema = 'owenflow.verification-plan.v1';
+export const verificationPlanSchema = 'owenbound.verification-plan.v1';
 
-const policyFilename = '.owenflow-policy.json';
-const examplePolicy = /^examples\/.+\/\.owenflow-policy\.json$/u;
+const policyFilename = '.owenbound-policy.json';
+const examplePolicy = /^examples\/.+\/\.owenbound-policy\.json$/u;
 const pathPattern = /^(?:[a-zA-Z0-9_.-]+\/)*[a-zA-Z0-9_.-]+$/u;
 const entries = (output) => output.split('\0').filter(Boolean);
 const isNpmLockfile = (path) => posix.basename(path) === 'package-lock.json';
@@ -1015,7 +1015,7 @@ export async function runTestsWithReceipts(root, receiptEvaluation, options = {}
       provenance: {
         recordedAt: new Date().toISOString(),
         commit: postBatch.git.head,
-        tool: 'owenflow-check',
+        tool: 'owenbound-check',
         toolVersion: postBatch.toolVersion,
       },
       crypto: nodeReceiptCrypto,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compileWorkflow, defineStep, runWorkflow, WorkflowRunError } from '@typicalday/owenflow';
+import { compileWorkflow, defineStep, runWorkflow, WorkflowRunError } from '@typicalday/owenbound';
 import { allocation as allocationArtifact, delivery as deliveryArtifact } from '../../application/artifacts.ts';
 import type { StockAllocation } from '../../application/interfaces.ts';
 import { quoteDeliveryContract } from '../../application/steps/quote-delivery/contract.ts';

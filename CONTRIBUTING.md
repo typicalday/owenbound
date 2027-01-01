@@ -1,7 +1,7 @@
-# Contributing to Owenflow
+# Contributing to Owenbound
 
-Owenflow is released under the [Apache License 2.0](LICENSE). To contribute,
-sign the Owenflow Contributor License Agreement before your pull request is
+Owenbound is released under the [Apache License 2.0](LICENSE). To contribute,
+sign the Owenbound Contributor License Agreement before your pull request is
 merged.
 
 - [Individual agreement](.github/CLA.md). You assign copyright in your
@@ -23,9 +23,9 @@ with the following text.
 
 The comment and the signing record on the repository's `cla-signatures`
 branch are public. The record is associated with your GitHub account and
-reused for later Owenflow pull requests under this agreement version.
+reused for later Owenbound pull requests under this agreement version.
 Owenloop's agreement covers contributions to Owenloop. Sign separately for
-Owenflow.
+Owenbound.
 
 ## Making a change
 
@@ -37,12 +37,12 @@ Owenflow.
 
 The workflow uses the same [pinned CLA Assistant action](https://github.com/contributor-assistant/github-action/tree/ca4a40a7d1004f18d9960b404b97e5f30a505a08) as Owenloop and the repository's GitHub Actions token. No separate GitHub App or personal token is needed for signature storage in the same repository.
 
-1. Land the Owenflow agreements and the workflow on `main`. Create a dedicated
+1. Land the Owenbound agreements and the workflow on `main`. Create a dedicated
    `cla-signatures` branch that the workflow token can write to. The action
    creates the signature file.
 2. Confirm repository and organization permissions allow the pinned action and
    the workflow's token permissions. Set the repository Actions variable
-   `OWENFLOW_CLA_ENABLED` to `true` to enable collection.
+   `OWENBOUND_CLA_ENABLED` to `true` to enable collection.
 3. Verify the check on an authorized pull request. Confirm it fails before
    contributors sign and succeeds after contributors sign for themselves.
    Add it to the `main` ruleset once GitHub reports a check that can block

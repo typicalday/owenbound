@@ -14,7 +14,7 @@ export function validateWranglerToml(tomlText, packageDir) {
     if (!pattern.test(tomlText)) findings.push(message);
   };
 
-  check(/^\s*name\s*=\s*"owenflow-registry-worker"\s*$/mu, 'Missing name = "owenflow-registry-worker"');
+  check(/^\s*name\s*=\s*"owenbound-registry-worker"\s*$/mu, 'Missing name = "owenbound-registry-worker"');
   check(/^\s*main\s*=\s*"src\/index\.ts"\s*$/mu, 'Missing main = "src/index.ts"');
   check(/^\s*compatibility_date\s*=\s*"\d{4}-\d{2}-\d{2}"\s*$/mu, 'Missing valid compatibility_date');
   check(/^\s*workers_dev\s*=\s*false\s*$/mu, 'Expected workers_dev = false for production safety');
@@ -40,7 +40,7 @@ function resolveVerificationEntry(root) {
   if (existsSync(distPath)) return distPath;
   const srcPath = join(root, 'src/verification/index.ts');
   if (existsSync(srcPath)) return srcPath;
-  throw new Error('Could not resolve @typicalday/owenflow/verification in dist/ or src/');
+  throw new Error('Could not resolve @typicalday/owenbound/verification in dist/ or src/');
 }
 
 async function main() {
@@ -53,13 +53,13 @@ async function main() {
 
   const verificationEntry = resolveVerificationEntry(repoRoot);
   const boundaryPlugin = {
-    name: 'owenflow-worker-offline-boundary',
+    name: 'owenbound-worker-offline-boundary',
     setup(buildApi) {
       buildApi.onResolve({ filter: /^[^./]/ }, (args) => {
         if (args.path.startsWith('node:')) {
           return { errors: [{ text: `Forbidden Node.js built-in import in Worker bundle: ${args.path}` }] };
         }
-        if (args.path === '@typicalday/owenflow/verification') {
+        if (args.path === '@typicalday/owenbound/verification') {
           return { path: verificationEntry };
         }
         if (args.path === '@cfworker/json-schema') {
@@ -67,7 +67,7 @@ async function main() {
             return undefined;
           }
           return {
-            errors: [{ text: `Direct import of @cfworker/json-schema is forbidden outside Owenflow core: ${args.importer}` }],
+            errors: [{ text: `Direct import of @cfworker/json-schema is forbidden outside Owenbound core: ${args.importer}` }],
           };
         }
         return {

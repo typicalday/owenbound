@@ -7,8 +7,8 @@ import {
 } from './identity.ts';
 import type { ReceiptHasher, Sha256Digest, VerificationIdentityV1 } from './identity.ts';
 
-export const VERIFICATION_RECEIPT_SCHEMA = 'owenflow.verification-receipt.v1' as const;
-export const VERIFICATION_RECEIPT_SIGNATURE_PREFIX = 'owenflow.verification-receipt.v1\n' as const;
+export const VERIFICATION_RECEIPT_SCHEMA = 'owenbound.verification-receipt.v1' as const;
+export const VERIFICATION_RECEIPT_SIGNATURE_PREFIX = 'owenbound.verification-receipt.v1\n' as const;
 
 export interface VerificationReceiptVerdictV1 {
   readonly status: 'passed';
@@ -304,7 +304,7 @@ export function receiptPayloadOf(receipt: VerificationReceiptPayloadV1): Verific
 
 /**
  * Exact domain-separated message signed by Ed25519:
- * `'owenflow.verification-receipt.v1\n' + integrity.digest`
+ * `'owenbound.verification-receipt.v1\n' + integrity.digest`
  */
 export function receiptSigningMessage(digest: Sha256Digest): string {
   assertSha256Digest(digest, 'integrity.digest');
@@ -328,7 +328,7 @@ export async function computeReceiptPayloadDigest(
 }
 
 /**
- * Strictly decode and structurally validate a `owenflow.verification-receipt.v1` object.
+ * Strictly decode and structurally validate a `owenbound.verification-receipt.v1` object.
  * Does not check cryptographic digests or signatures; use `verifyVerificationReceipt` for full verification.
  */
 export function decodeVerificationReceipt(input: unknown): VerificationReceiptV1 {
@@ -433,7 +433,7 @@ function resolvePublicKey(
  * 2. Recomputes identity SHA-256 digest and verifies equality with `receipt.identityDigest`
  * 3. Verifies `expectedIdentityDigest` if supplied
  * 4. Recomputes RFC 8785 payload SHA-256 digest and verifies equality with `receipt.integrity.digest`
- * 5. Enforces Ed25519 signature verification over `'owenflow.verification-receipt.v1\n' + integrity.digest`
+ * 5. Enforces Ed25519 signature verification over `'owenbound.verification-receipt.v1\n' + integrity.digest`
  *    whenever `requireSignature` is true or a verification key is provided.
  */
 export async function verifyVerificationReceipt(

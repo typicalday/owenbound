@@ -40,7 +40,7 @@ function assertCompatiblePorts(
 }
 
 /**
- * Wrap a legacy Owenflow step and a candidate replacement step/handler behind a
+ * Wrap a legacy Owenbound step and a candidate replacement step/handler behind a
  * `RolloutController`, returning a standard `StepDefinition` that plugs directly
  * into `compileWorkflow` without modifying `src/core/`.
  */

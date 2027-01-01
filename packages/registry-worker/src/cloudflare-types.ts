@@ -2,7 +2,7 @@ import type {
   R2ReceiptBucket,
   R2ReceiptHeadObject,
   R2ReceiptObjectBody,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 
 /**
  * Minimal structural Cloudflare R2 bucket interface (zero SDK or `@cloudflare/workers-types` dependency).

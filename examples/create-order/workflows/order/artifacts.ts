@@ -1,4 +1,4 @@
-import { ArtifactDefinition } from '@typicalday/owenflow/artifact';
+import { ArtifactDefinition } from '@typicalday/owenbound/artifact';
 import type { Quote } from '../../application/interfaces.ts';
 import type { CatalogOffer, OrderItems, OrderReceipt, OrderRequest, WarehouseStock } from './interfaces.ts';
 import { itemsSchema, merchandiseSchema, offerSchema, receiptSchema, requestSchema, stockSchema, totalSchema } from './schemas.ts';

@@ -1,4 +1,4 @@
-import type { Step } from '@typicalday/owenflow/step-api';
+import type { Step } from '@typicalday/owenbound/step-api';
 import { merchandise, offer, items } from '../../artifacts.ts';
 
 export const priceOrderContract = { id: 'price-order', inputs: { items, offer }, outputs: { merchandise } };

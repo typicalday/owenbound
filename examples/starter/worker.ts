@@ -1,4 +1,4 @@
-import { WorkflowRunError } from '@typicalday/owenflow';
+import { WorkflowRunError } from '@typicalday/owenbound';
 import { evaluateRequest } from './starter.ts';
 
 export const worker = {

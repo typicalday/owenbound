@@ -1,6 +1,6 @@
 # Quickstart
 
-This guide walks through running the two-decision starter (`examples/starter`), installing `@typicalday/owenflow` in a fresh npm or pnpm application, running selective verification, and checking Worker (`workerd`) compatibility.
+This guide walks through running the two-decision starter (`examples/starter`), installing `@typicalday/owenbound` in a fresh npm or pnpm application, running selective verification, and checking Worker (`workerd`) compatibility.
 
 ## Prerequisites
 
@@ -62,7 +62,7 @@ Business refusals are normal, schema-validated output artifacts produced by `dec
 
 ## 2. Understand the layout
 
-Every file in `examples/starter` has an explicit role declared in [`.owenflow-policy.json`](../examples/starter/.owenflow-policy.json):
+Every file in `examples/starter` has an explicit role declared in [`.owenbound-policy.json`](../examples/starter/.owenbound-policy.json):
 
 | Path | Role | Responsibility |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ Every file in `examples/starter` has an explicit role declared in [`.owenflow-po
 
 ## 3. Run in a standalone npm or pnpm app
 
-The core package `@typicalday/owenflow` has a single runtime dependency (`@cfworker/json-schema`). It does not require TypeScript or the optional local inspector (`@typicalday/owenflow-inspect`) at runtime.
+The core package `@typicalday/owenbound` has a single runtime dependency (`@cfworker/json-schema`). It does not require TypeScript or the optional local inspector (`@typicalday/owenbound-inspect`) at runtime.
 
 Pack the core tarball from this checkout and copy the starter into a fresh project directory:
 
@@ -92,13 +92,13 @@ npm pkg set type=module
 Install the packed tarball with **npm**:
 
 ```sh
-npm install --omit=dev --ignore-scripts ../typicalday-owenflow-*.tgz
+npm install --omit=dev --ignore-scripts ../typicalday-owenbound-*.tgz
 ```
 
 Or install the same packed tarball with **pnpm**:
 
 ```sh
-pnpm add --prod --ignore-scripts ../typicalday-owenflow-*.tgz
+pnpm add --prod --ignore-scripts ../typicalday-owenbound-*.tgz
 ```
 
 Run the starter CLI and tests directly against the installed runtime package:
@@ -114,20 +114,20 @@ node --experimental-strip-types --test \
 
 ## 4. Verify changes selectively and enforce step scope
 
-Install `@typicalday/owenflow` and pinned `typescript@5.9.3` in a separate trusted tooling directory so TypeScript stays out of your runtime dependency graph:
+Install `@typicalday/owenbound` and pinned `typescript@5.9.3` in a separate trusted tooling directory so TypeScript stays out of your runtime dependency graph:
 
 ```sh
 tools="$demo/tools"
 mkdir -p "$tools"
 npm --prefix "$tools" init -y
-npm --prefix "$tools" install --save-dev --ignore-scripts "$demo"/typicalday-owenflow-*.tgz typescript@5.9.3
+npm --prefix "$tools" install --save-dev --ignore-scripts "$demo"/typicalday-owenbound-*.tgz typescript@5.9.3
 ```
 
 Initialize Git in your standalone app and record an owner-approved baseline commit:
 
 ```sh
 git init --quiet
-git add package.json .owenflow-policy.json interfaces.ts schemas.ts artifacts.ts \
+git add package.json .owenbound-policy.json interfaces.ts schemas.ts artifacts.ts \
   workflow.ts starter.ts worker.ts cli.ts workflow.test.ts integration.test.ts \
   fixtures steps README.md
 git commit --quiet -m "Initial starter baseline"
@@ -137,13 +137,13 @@ base=$(git rev-parse HEAD)
 Run the full check once against the baseline:
 
 ```sh
-"$tools/node_modules/.bin/owenflow-check" --full --base "$base"
+"$tools/node_modules/.bin/owenbound-check" --full --base "$base"
 ```
 
 Now make a change inside `steps/assess-request/run.ts` only, and inspect the selective verification plan:
 
 ```sh
-"$tools/node_modules/.bin/owenflow-check" --base "$base" --plan
+"$tools/node_modules/.bin/owenbound-check" --base "$base" --plan
 ```
 
 Because only `steps/assess-request/run.ts` changed:
@@ -152,19 +152,19 @@ Because only `steps/assess-request/run.ts` changed:
 - `workflow.test.ts` and `integration.test.ts` are **selected** (consuming workflow acceptance and integration suites).
 - `steps/decide-request/run.test.ts` is **deferred**.
 
-Verify the delegated single-file edit boundary with `owenflow-policy`:
+Verify the delegated single-file edit boundary with `owenbound-policy`:
 
 ```sh
-"$tools/node_modules/.bin/owenflow-policy" "$PWD" "$base" steps/assess-request/run.ts
+"$tools/node_modules/.bin/owenbound-policy" "$PWD" "$base" steps/assess-request/run.ts
 ```
 
-`owenflow-policy` fails closed if the diff touches any file outside the authorized step (such as `workflow.ts`, `.owenflow-policy.json`, or a test file) or introduces forbidden imports or ambient effects (such as `fetch` or `@typicalday/owenflow-inspect/filesystem`).
+`owenbound-policy` fails closed if the diff touches any file outside the authorized step (such as `workflow.ts`, `.owenbound-policy.json`, or a test file) or introduces forbidden imports or ambient effects (such as `fetch` or `@typicalday/owenbound-inspect/filesystem`).
 
 Lockfile or workspace configuration changes (npm or pnpm) always require full verification.
 
 ## 5. Run on Cloudflare Workers (`workerd`)
 
-[`examples/starter/worker.ts`](../examples/starter/worker.ts) uses only standard Web Fetch APIs (`Request`, `Response`, `URL`) and `@typicalday/owenflow`, with no Node-only modules and no inspector imports.
+[`examples/starter/worker.ts`](../examples/starter/worker.ts) uses only standard Web Fetch APIs (`Request`, `Response`, `URL`) and `@typicalday/owenbound`, with no Node-only modules and no inspector imports.
 
 To verify the single packed tarball across fresh npm and pnpm consumers on both Node and `workerd` — including stale `dist/` detection and inspector-in-runtime negative controls — run from the repository root:
 

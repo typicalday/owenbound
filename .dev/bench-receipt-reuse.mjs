@@ -17,8 +17,8 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const checkCli = fileURLToPath(new URL('../tools/check.mjs', import.meta.url));
 const starterExample = join(repoRoot, 'examples/starter');
 
-function stageInstalledOwenflow(targetDir) {
-  const pkgDir = join(targetDir, 'node_modules/@typicalday/owenflow');
+function stageInstalledOwenbound(targetDir) {
+  const pkgDir = join(targetDir, 'node_modules/@typicalday/owenbound');
   mkdirSync(pkgDir, { recursive: true });
   const distSrc = join(repoRoot, 'dist/src');
   if (existsSync(distSrc)) {
@@ -46,7 +46,7 @@ function stageInstalledOwenflow(targetDir) {
   cpSync(cfSrc, cfDst, { recursive: true });
 }
 
-const scratch = mkdtempSync(join(tmpdir(), 'owenflow-bench-receipts-'));
+const scratch = mkdtempSync(join(tmpdir(), 'owenbound-bench-receipts-'));
 
 try {
   const appDir = join(scratch, 'app');
@@ -63,12 +63,12 @@ try {
     name: 'starter-receipt-bench',
     private: true,
     type: 'module',
-    dependencies: { '@typicalday/owenflow': '0.1.0-rc.4' },
+    dependencies: { '@typicalday/owenbound': '0.1.0-rc.4' },
   }, null, 2));
   writeFileSync(join(appDir, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { target: 'ES2023', module: 'NodeNext', strict: true },
   }, null, 2));
-  stageInstalledOwenflow(appDir);
+  stageInstalledOwenbound(appDir);
 
   const keyPairA = generateEd25519KeyPair();
   const keyPairB = generateEd25519KeyPair();
@@ -183,7 +183,7 @@ try {
   const originalReceiptText = readFileSync(decideReceiptPath, 'utf8');
 
   // 4a. 1-byte tamper in stored receipt payload -> receipt-digest-mismatch.
-  const tamperedPayload = originalReceiptText.replace('"exitCode":0', '"exitCode":0').replace('"tool":"owenflow-check"', '"tool":"owenflow-checl"');
+  const tamperedPayload = originalReceiptText.replace('"exitCode":0', '"exitCode":0').replace('"tool":"owenbound-check"', '"tool":"owenbound-checl"');
   assert.notEqual(tamperedPayload, originalReceiptText);
   writeFileSync(decideReceiptPath, tamperedPayload);
   const payloadTamperPlan = runPlanJson(

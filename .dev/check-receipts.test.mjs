@@ -13,8 +13,8 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const checkCli = fileURLToPath(new URL('../tools/check.mjs', import.meta.url));
 const starterExample = join(repoRoot, 'examples/starter');
 
-function stageInstalledOwenflow(targetDir) {
-  const pkgDir = join(targetDir, 'node_modules/@typicalday/owenflow');
+function stageInstalledOwenbound(targetDir) {
+  const pkgDir = join(targetDir, 'node_modules/@typicalday/owenbound');
   mkdirSync(pkgDir, { recursive: true });
   const distSrc = join(repoRoot, 'dist/src');
   if (existsSync(distSrc)) {
@@ -43,9 +43,9 @@ function stageInstalledOwenflow(targetDir) {
 }
 
 function starterFixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-check-receipts-'));
-  const storeDir = mkdtempSync(join(tmpdir(), 'owenflow-check-receipt-store-'));
-  const keyDir = mkdtempSync(join(tmpdir(), 'owenflow-check-receipt-keys-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-check-receipts-'));
+  const storeDir = mkdtempSync(join(tmpdir(), 'owenbound-check-receipt-store-'));
+  const keyDir = mkdtempSync(join(tmpdir(), 'owenbound-check-receipt-keys-'));
   t.after(() => {
     rmSync(root, { recursive: true, force: true });
     rmSync(storeDir, { recursive: true, force: true });
@@ -60,12 +60,12 @@ function starterFixture(t) {
     name: 'starter-receipt-fixture',
     private: true,
     type: 'module',
-    dependencies: { '@typicalday/owenflow': '0.1.0-rc.4' },
+    dependencies: { '@typicalday/owenbound': '0.1.0-rc.4' },
   }, null, 2));
   writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { target: 'ES2023', module: 'NodeNext', strict: true },
   }, null, 2));
-  stageInstalledOwenflow(root);
+  stageInstalledOwenbound(root);
 
   const git = (...args) => execFileSync('git', [
     '-c', 'user.name=Fixture Owner',
@@ -119,7 +119,7 @@ test('computeSubjectClosures hashes handlers, contracts, declarations, tests, fi
     assert.equal(closure.dirty, false);
     assert.match(closure.identityDigest, /^sha256:[0-9a-f]{64}$/u);
     const paths = closure.identity.files.map((file) => file.path);
-    assert.ok(paths.includes('.owenflow-policy.json'));
+    assert.ok(paths.includes('.owenbound-policy.json'));
     assert.ok(paths.includes('package.json'));
     assert.ok(paths.includes('tsconfig.json'));
     assert.ok(paths.includes(suite));
@@ -167,7 +167,7 @@ test('computeSubjectClosures hashes handlers, contracts, declarations, tests, fi
   }
 });
 
-test('owenflow-check writes signed receipts, reuses across commits, and emits additive plan.receipts', (t) => {
+test('owenbound-check writes signed receipts, reuses across commits, and emits additive plan.receipts', (t) => {
   const fx = starterFixture(t);
   const keyPairA = generateEd25519KeyPair();
   const keyPairB = generateEd25519KeyPair();
@@ -181,7 +181,7 @@ test('owenflow-check writes signed receipts, reuses across commits, and emits ad
   // Without receipt flags, plan JSON stays strictly v1 with no receipts key.
   const baselinePlan = fx.runPlanJson('--base', fx.base, '--full');
   assert.equal(baselinePlan.status, 0);
-  assert.equal(baselinePlan.document.schema, 'owenflow.verification-plan.v1');
+  assert.equal(baselinePlan.document.schema, 'owenbound.verification-plan.v1');
   assert.equal('receipts' in baselinePlan.document, false);
 
   // Cold full run writes signed receipts for all 4 suites.
@@ -203,7 +203,7 @@ test('owenflow-check writes signed receipts, reuses across commits, and emits ad
     '--verify-key', verifyKeyPath,
   );
   assert.equal(warmPlan.status, 0);
-  assert.equal(warmPlan.document.schema, 'owenflow.verification-plan.v1');
+  assert.equal(warmPlan.document.schema, 'owenbound.verification-plan.v1');
   assert.ok(warmPlan.document.receipts);
   assert.equal(warmPlan.document.receipts.enabled, true);
   assert.equal(warmPlan.document.receipts.requireSignature, true);
@@ -348,7 +348,7 @@ test('negative controls: dirty edits, untracked files, lint failure, 1-byte stor
   const decideClosure = (await computeSubjectClosures(fx.root, ['steps/decide-request/run.test.ts'])).closures.get('steps/decide-request/run.test.ts');
   const receiptFile = store.receiptPath(decideClosure.identityDigest).filePath;
   const originalReceiptText = readFileSync(receiptFile, 'utf8');
-  writeFileSync(receiptFile, originalReceiptText.replace('"tool":"owenflow-check"', '"tool":"owenflow-checl"'));
+  writeFileSync(receiptFile, originalReceiptText.replace('"tool":"owenbound-check"', '"tool":"owenbound-checl"'));
   const tamperedPlan = fx.runPlanJson(
     '--full', '--base', v2Commit,
     '--receipt-store', fx.storeDir,
@@ -460,9 +460,9 @@ async function startCliRemoteReceiptServer(t, { expectedAuth = null } = {}) {
 }
 
 function monorepoStarterFixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-monorepo-receipts-'));
-  const storeDir = mkdtempSync(join(tmpdir(), 'owenflow-monorepo-store-'));
-  const keyDir = mkdtempSync(join(tmpdir(), 'owenflow-monorepo-keys-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-monorepo-receipts-'));
+  const storeDir = mkdtempSync(join(tmpdir(), 'owenbound-monorepo-store-'));
+  const keyDir = mkdtempSync(join(tmpdir(), 'owenbound-monorepo-keys-'));
   t.after(() => {
     rmSync(root, { recursive: true, force: true });
     rmSync(storeDir, { recursive: true, force: true });
@@ -487,11 +487,11 @@ function monorepoStarterFixture(t) {
     name: 'nested-starter-app',
     private: true,
     type: 'module',
-    dependencies: { '@typicalday/owenflow': '0.1.0-rc.5' },
+    dependencies: { '@typicalday/owenbound': '0.1.0-rc.5' },
   }, null, 2));
   mkdirSync(join(root, 'apps/other'), { recursive: true });
   writeFileSync(join(root, 'apps/other/note.txt'), 'sibling app\n');
-  stageInstalledOwenflow(root);
+  stageInstalledOwenbound(root);
 
   const git = (...args) => execFileSync('git', [
     '-c', 'user.name=Monorepo Owner',
@@ -539,7 +539,7 @@ function monorepoStarterFixture(t) {
 test('nested --app monorepo supports signed remote and composite receipt reuse, sanitized plan.receipts, and secret hygiene', async (t) => {
   const fx = monorepoStarterFixture(t);
   const authSecret = 'Bearer monorepo-super-secret-value-42';
-  const envWithAuth = { ...process.env, OWENFLOW_TEST_RECEIPT_AUTH: authSecret };
+  const envWithAuth = { ...process.env, OWENBOUND_TEST_RECEIPT_AUTH: authSecret };
   const server = await startCliRemoteReceiptServer(t, { expectedAuth: authSecret });
 
   const keyPair = generateEd25519KeyPair();
@@ -553,7 +553,7 @@ test('nested --app monorepo supports signed remote and composite receipt reuse, 
     '--app', fx.appRel,
     '--full', '--base', fx.base,
     '--remote-receipt-store', server.baseUrl,
-    '--remote-receipt-auth-env', 'OWENFLOW_TEST_RECEIPT_AUTH',
+    '--remote-receipt-auth-env', 'OWENBOUND_TEST_RECEIPT_AUTH',
     '--write-receipts',
     '--sign-key', signKeyPath,
   ], { env: envWithAuth });
@@ -569,7 +569,7 @@ test('nested --app monorepo supports signed remote and composite receipt reuse, 
     '--app', fx.appRel,
     '--base', fx.base,
     '--remote-receipt-store', server.baseUrl,
-    '--remote-receipt-auth-env', 'OWENFLOW_TEST_RECEIPT_AUTH',
+    '--remote-receipt-auth-env', 'OWENBOUND_TEST_RECEIPT_AUTH',
     '--use-receipts',
     '--verify-key', verifyKeyPath,
   ], { env: envWithAuth });
@@ -590,7 +590,7 @@ test('nested --app monorepo supports signed remote and composite receipt reuse, 
     '--full', '--base', fx.base,
     '--receipt-store', fx.storeDir,
     '--remote-receipt-store', server.baseUrl,
-    '--remote-receipt-auth-env', 'OWENFLOW_TEST_RECEIPT_AUTH',
+    '--remote-receipt-auth-env', 'OWENBOUND_TEST_RECEIPT_AUTH',
     '--use-receipts',
     '--verify-key', verifyKeyPath,
   ], { env: envWithAuth });
@@ -608,7 +608,7 @@ test('nested --app monorepo supports signed remote and composite receipt reuse, 
     '--full', '--base', fx.base,
     '--receipt-store', fx.storeDir,
     '--remote-receipt-store', server.baseUrl,
-    '--remote-receipt-auth-env', 'OWENFLOW_TEST_RECEIPT_AUTH',
+    '--remote-receipt-auth-env', 'OWENBOUND_TEST_RECEIPT_AUTH',
     '--use-receipts',
     '--verify-key', verifyKeyPath,
   ], { env: envWithAuth });
@@ -716,9 +716,9 @@ test('remote receipt CLI negative controls: mandatory trust policy, auth hygiene
   // Tampered remote receipt fails closed and MUST NOT backfill local store in composite mode.
   server.setMode('normal');
   for (const [key, value] of server.objects.entries()) {
-    server.objects.set(key, value.replace('"tool":"owenflow-check"', '"tool":"owenflow-checl"'));
+    server.objects.set(key, value.replace('"tool":"owenbound-check"', '"tool":"owenbound-checl"'));
   }
-  const freshLocal = mkdtempSync(join(tmpdir(), 'owenflow-no-poison-cli-'));
+  const freshLocal = mkdtempSync(join(tmpdir(), 'owenbound-no-poison-cli-'));
   t.after(() => rmSync(freshLocal, { recursive: true, force: true }));
   const tamperPlan = await fx.runPlanJson([
     '--app', fx.appRel, '--full', '--base', fx.base,
@@ -734,7 +734,7 @@ test('remote receipt CLI negative controls: mandatory trust policy, auth hygiene
   assert.equal(existsSync(join(freshLocal, 'v1')), false, 'Tampered remote receipt must not backfill local store');
 });
 
-test('owenflow-check prints diagnostic stderr and exits 1 (not HTTP status mod 256) when remote receipt write returns HTTP 404', async (t) => {
+test('owenbound-check prints diagnostic stderr and exits 1 (not HTTP status mod 256) when remote receipt write returns HTTP 404', async (t) => {
   const fx = starterFixture(t);
   const server = createServer((req, res) => {
     res.writeHead(404, { 'Content-Type': 'application/json' });

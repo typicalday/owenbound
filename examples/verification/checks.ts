@@ -1,5 +1,5 @@
-import { planVerification } from '@typicalday/owenflow/verification';
-import type { VerificationSuite } from '@typicalday/owenflow/verification';
+import { planVerification } from '@typicalday/owenbound/verification';
+import type { VerificationSuite } from '@typicalday/owenbound/verification';
 import { imageWorkflow } from './workflow.ts';
 
 interface ImageSuite extends VerificationSuite {

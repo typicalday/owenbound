@@ -12,8 +12,8 @@ const executableExtension = /\.(?:[cm]?[jt]sx?|jsonc|vue|svelte|coffee|sh|bash|z
 const ignoredDirectories = new Set(['.git', 'node_modules', 'dist']);
 const handlerPath = /(?:^|\/)steps\/([a-z][a-z0-9-]*)\/run\.ts$/u;
 const externalSpecifier = /^(?:node:[a-z][a-z0-9_]*(?:\/[a-z0-9_]+)*|(?:@[a-z0-9_.-]+\/)?[a-z0-9_-][a-z0-9_.-]*(?:\/[a-z0-9_-][a-z0-9_.-]*)*)$/u;
-const packagePrefix = '@typicalday/owenflow';
-const inspectorFilesystem = '@typicalday/owenflow-inspect/filesystem';
+const packagePrefix = '@typicalday/owenbound';
+const inspectorFilesystem = '@typicalday/owenbound-inspect/filesystem';
 const forbiddenExternalModules = new Set(['node:module', 'module', 'node:vm', 'vm']);
 const forbiddenDynamicNames = new Set([
   'Function', 'Proxy', 'Reflect', 'WebAssembly', 'eval', 'global', 'globalThis', 'require',

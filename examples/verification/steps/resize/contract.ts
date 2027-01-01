@@ -1,4 +1,4 @@
-import type { Step } from '@typicalday/owenflow/step-api';
+import type { Step } from '@typicalday/owenbound/step-api';
 import { maxEdge, resizePlan, sourceImage } from '../../artifacts.ts';
 
 export const resizeStep = { id: 'resize', inputs: { image: sourceImage, maxEdge }, outputs: { plan: resizePlan } };

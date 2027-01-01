@@ -22,17 +22,17 @@ const verified = verifyRetainedTarball(packageDir, {
   expectedName: rootPkg.name,
   expectedVersion: rootPkg.version,
 });
-const directory = mkdtempSync(join(tmpdir(), 'owenflow-workerd-smoke-'));
+const directory = mkdtempSync(join(tmpdir(), 'owenbound-workerd-smoke-'));
 
 try {
   const { packageRoot, exportsMap } = extractVerifiedTarball(verified.tarballPath, join(directory, 'unpacked'), {
     expectedName: rootPkg.name,
     expectedVersion: rootPkg.version,
   });
-  const owenflowTarballPlugin = {
-    name: 'owenflow-verified-tarball',
+  const owenboundTarballPlugin = {
+    name: 'owenbound-verified-tarball',
     setup(buildApi) {
-      buildApi.onResolve({ filter: /^@typicalday\/owenflow(?:\/.*)?$/ }, (args) => ({
+      buildApi.onResolve({ filter: /^@typicalday\/owenbound(?:\/.*)?$/ }, (args) => ({
         path: resolveTarballExport(args.path, exportsMap),
       }));
     },
@@ -46,7 +46,7 @@ try {
     metafile: true,
     nodePaths: [join(repoRoot, 'node_modules')],
     platform: 'browser',
-    plugins: [owenflowTarballPlugin],
+    plugins: [owenboundTarballPlugin],
     target: 'es2022',
     // Exercise exports from the verified retained tarball instead of workspace source or local dist/.
     tsconfigRaw: { compilerOptions: {} },

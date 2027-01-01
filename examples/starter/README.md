@@ -1,6 +1,6 @@
 # Two-decision request starter
 
-This starter demonstrates a minimal, zero-dependency two-decision Owenflow workflow: `assess-request -> decide-request`.
+This starter demonstrates a minimal, zero-dependency two-decision Owenbound workflow: `assess-request -> decide-request`.
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
 | [starter.ts](starter.ts), [worker.ts](worker.ts), [cli.ts](cli.ts) | Adapters | Programmatic entry point, standard Fetch Worker (`POST /requests`), and CLI runner. |
 | [fixtures/](fixtures/) | Fixtures | Sample JSON requests and typed expected outcomes for approval and each typed refusal. |
 | [workflow.test.ts](workflow.test.ts), [integration.test.ts](integration.test.ts) | Verification | Whole-workflow acceptance, metadata-only trace checks, and fixture integration across all three adapters. |
-| [.owenflow-policy.json](.owenflow-policy.json) | Inventory | Owner-controlled enrollment for `owenflow-policy` and `owenflow-check`. |
+| [.owenbound-policy.json](.owenbound-policy.json) | Inventory | Owner-controlled enrollment for `owenbound-policy` and `owenbound-check`. |
 
 ## Run from this checkout
 

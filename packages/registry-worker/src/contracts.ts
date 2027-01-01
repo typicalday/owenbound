@@ -6,16 +6,16 @@ import {
   extractSha256Hex,
   normalizeReceiptKeyPrefix,
   normalizeSha256Hex,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 import type {
   ReceiptCrypto,
   ReceiptHasher,
   Sha256Digest,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 
-export const MODULE_MANIFEST_SCHEMA = 'owenflow.module-manifest.v1' as const;
-export const MODULE_MANIFEST_SIGNATURE_PREFIX = 'owenflow.module-manifest.v1\n' as const;
-export const REVERSE_DEPS_SCHEMA = 'owenflow.reverse-deps.v1' as const;
+export const MODULE_MANIFEST_SCHEMA = 'owenbound.module-manifest.v1' as const;
+export const MODULE_MANIFEST_SIGNATURE_PREFIX = 'owenbound.module-manifest.v1\n' as const;
+export const REVERSE_DEPS_SCHEMA = 'owenbound.reverse-deps.v1' as const;
 
 export type ModuleManifestKind = 'workflow' | 'module';
 export type ModuleDependencyRole = 'contract' | 'step' | 'module';

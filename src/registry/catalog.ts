@@ -32,8 +32,8 @@ import type {
 import { decodeModuleManifest } from './manifest.ts';
 import type { ModuleManifestV1 } from './manifest.ts';
 
-export const RELEASE_CATALOG_ENTRY_SCHEMA = 'owenflow.release-catalog-entry.v1' as const;
-export const RELEASE_CATALOG_ENTRY_SIGNATURE_PREFIX = 'owenflow.release-catalog-entry.v1\n' as const;
+export const RELEASE_CATALOG_ENTRY_SCHEMA = 'owenbound.release-catalog-entry.v1' as const;
+export const RELEASE_CATALOG_ENTRY_SIGNATURE_PREFIX = 'owenbound.release-catalog-entry.v1\n' as const;
 
 export type ReleaseCatalogStatus = 'active' | 'deprecated' | 'yanked';
 
@@ -163,7 +163,7 @@ export function catalogEntryPayloadOf(entry: ReleaseCatalogEntryPayloadV1): Rele
 
 /**
  * Exact domain-separated message signed by Ed25519:
- * `'owenflow.release-catalog-entry.v1\n' + integrity.digest`
+ * `'owenbound.release-catalog-entry.v1\n' + integrity.digest`
  */
 export function catalogEntrySigningMessage(digest: Sha256Digest): string {
   assertSha256Digest(digest, 'integrity.digest');

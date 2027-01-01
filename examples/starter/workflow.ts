@@ -1,4 +1,4 @@
-import { compileWorkflow, StepDefinition } from '@typicalday/owenflow';
+import { compileWorkflow, StepDefinition } from '@typicalday/owenbound';
 import { incomingRequest, requestDecision } from './artifacts.ts';
 import { assessRequestStep } from './steps/assess-request/contract.ts';
 import { assessRequest } from './steps/assess-request/run.ts';

@@ -67,7 +67,7 @@ export function inspectAdapter(module, modules) {
   };
   const framework = (node, name) => {
     const binding = imported(node);
-    return Boolean(binding?.external?.startsWith('@typicalday/owenflow') && !binding.typeOnly && binding.name === name);
+    return Boolean(binding?.external?.startsWith('@typicalday/owenbound') && !binding.typeOnly && binding.name === name);
   };
   const globalName = (node, name) => ts.isIdentifier(node) && node.text === name && !declared(node);
   const cliArgs = (node) => ts.isPropertyAccessExpression(node) && globalName(node.expression, 'process') && node.name.text === 'argv';

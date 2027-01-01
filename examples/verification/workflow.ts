@@ -1,4 +1,4 @@
-import { compileWorkflow, StepDefinition } from '@typicalday/owenflow';
+import { compileWorkflow, StepDefinition } from '@typicalday/owenbound';
 import { maxEdge, preview, receipt, resizePlan, sourceImage, uploadId } from './artifacts.ts';
 import { previewStep } from './steps/describe-preview/contract.ts';
 import { describePreview } from './steps/describe-preview/run.ts';

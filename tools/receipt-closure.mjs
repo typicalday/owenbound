@@ -20,7 +20,7 @@ import {
 } from './receipt-store.mjs';
 import { ts } from './step-boundaries.mjs';
 
-const POLICY_FILENAME = '.owenflow-policy.json';
+const POLICY_FILENAME = '.owenbound-policy.json';
 const RUNNER_ARGS = Object.freeze([
   '--disable-warning=ExperimentalWarning',
   '--experimental-strip-types',
@@ -42,8 +42,8 @@ const LOCKFILE_FILENAMES = new Set([
 ]);
 const OPAQUE_CONFIG_PATTERN = /^(?:rollup|vite|webpack|esbuild|babel|next|swc)\.config\.[^/]+$/u;
 const JS_TS_EXTENSION = /\.(?:ts|mts|cts|js|mjs|cjs)$/u;
-const OWENFLOW_PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url));
-const TOOL_PACKAGE_JSON = JSON.parse(readFileSync(join(OWENFLOW_PACKAGE_ROOT, 'package.json'), 'utf8'));
+const OWENBOUND_PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url));
+const TOOL_PACKAGE_JSON = JSON.parse(readFileSync(join(OWENBOUND_PACKAGE_ROOT, 'package.json'), 'utf8'));
 const TOOL_VERSION = typeof TOOL_PACKAGE_JSON.version === 'string' ? TOOL_PACKAGE_JSON.version : '0.0.0';
 
 const entries = (output) => output.split('\0').filter(Boolean);
@@ -182,8 +182,8 @@ function collectRuntimeDigest(packageRoot) {
     }
   }
   return {
-    owenflowVersion: version,
-    owenflowDigest: `sha256:${hash.digest('hex')}`,
+    owenboundVersion: version,
+    owenboundDigest: `sha256:${hash.digest('hex')}`,
   };
 }
 
@@ -191,15 +191,15 @@ function resolveRuntimeIdentity(appRoot, treeRoot) {
   let cursor = resolve(appRoot);
   const limit = resolve(treeRoot);
   while (true) {
-    const installedPkg = join(cursor, 'node_modules/@typicalday/owenflow/package.json');
+    const installedPkg = join(cursor, 'node_modules/@typicalday/owenbound/package.json');
     if (existsSync(installedPkg)) {
-      const { owenflowVersion, owenflowDigest } = collectRuntimeDigest(join(cursor, 'node_modules/@typicalday/owenflow'));
+      const { owenboundVersion, owenboundDigest } = collectRuntimeDigest(join(cursor, 'node_modules/@typicalday/owenbound'));
       return {
         node: process.version,
         platform: process.platform,
         arch: process.arch,
-        owenflowVersion,
-        owenflowDigest,
+        owenboundVersion,
+        owenboundDigest,
         runnerArgs: [...RUNNER_ARGS],
       };
     }
@@ -208,13 +208,13 @@ function resolveRuntimeIdentity(appRoot, treeRoot) {
     if (parent === cursor) break;
     cursor = parent;
   }
-  const { owenflowVersion, owenflowDigest } = collectRuntimeDigest(OWENFLOW_PACKAGE_ROOT);
+  const { owenboundVersion, owenboundDigest } = collectRuntimeDigest(OWENBOUND_PACKAGE_ROOT);
   return {
     node: process.version,
     platform: process.platform,
     arch: process.arch,
-    owenflowVersion,
-    owenflowDigest,
+    owenboundVersion,
+    owenboundDigest,
     runnerArgs: [...RUNNER_ARGS],
   };
 }
@@ -670,7 +670,7 @@ function evaluateSubjectDirtyState({
 
 /**
  * Compute per-subject AST closure, content hashes, identity documents, identity digests,
- * and fail-closed dirty/untracked status for a set of suites under an Owenflow application root.
+ * and fail-closed dirty/untracked status for a set of suites under an Owenbound application root.
  */
 export async function computeSubjectClosures(root, suiteFiles, { examples = false, crypto = nodeReceiptCrypto, app } = {}) {
   const scope = resolveCheckScope(root, app);
@@ -832,8 +832,8 @@ export async function computeSubjectClosures(root, suiteFiles, { examples = fals
             } else {
               throw new Error(`Directory import ${specifier} from ${repoPath} is unsupported`);
             }
-          } else if (isBuiltin(specifier) || specifier === '@typicalday/owenflow' || specifier.startsWith('@typicalday/owenflow/')) {
-            // Covered by runtime identity (node version/platform/arch and owenflowVersion/owenflowDigest).
+          } else if (isBuiltin(specifier) || specifier === '@typicalday/owenbound' || specifier.startsWith('@typicalday/owenbound/')) {
+            // Covered by runtime identity (node version/platform/arch and owenboundVersion/owenboundDigest).
           } else {
             // Covered by manifest + lockfiles in sharedConfig.
           }

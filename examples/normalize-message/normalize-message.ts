@@ -1,4 +1,4 @@
-import { runWorkflow } from '@typicalday/owenflow';
+import { runWorkflow } from '@typicalday/owenbound';
 import { normalizeWorkflow } from './workflow.ts';
 
 export async function normalizeMessage(request: unknown, signal?: AbortSignal) {

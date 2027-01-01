@@ -23,7 +23,7 @@ const workflows = [
 ];
 
 function checkout(t) {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-check-selection-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-check-selection-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', [
     '-c', 'user.name=Example Owner', '-c', 'user.email=owner@example.test', '-c', 'commit.gpgSign=false', ...args,
@@ -33,7 +33,7 @@ function checkout(t) {
     writeFileSync(join(root, file), source);
   };
   const edit = (file, source) => write(`${app}/${file}`, source);
-  const enroll = (registeredWorkflows = workflows) => edit('.owenflow-policy.json', JSON.stringify({
+  const enroll = (registeredWorkflows = workflows) => edit('.owenbound-policy.json', JSON.stringify({
     isolation: { steps: [1, 2, 3, 4, 5, 6].map(owner), workflows: registeredWorkflows },
   }));
   git('init', '--quiet', '--initial-branch=main');
@@ -148,7 +148,7 @@ test('the repository selects order host integration for order workflow and HTTP 
   for (const file of [orderStep, orderUnit, orderWorkflow, acceptance, deliveryWorkflow, deliverySuite, ...hostSuites]) {
     fixture.write(`${order}/${file}`);
   }
-  fixture.write(`${order}/.owenflow-policy.json`, JSON.stringify({
+  fixture.write(`${order}/.owenbound-policy.json`, JSON.stringify({
     isolation: {
       steps: [{ path: orderStep, unit: [orderUnit] }],
       workflows: [
@@ -220,7 +220,7 @@ workerd=${worker}
 });
 
 function appCheckout(t, sourceUrl = normalizeExample) {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-check-cli-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-check-cli-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   cpSync(sourceUrl, root, {
     recursive: true,
@@ -255,7 +255,7 @@ test('tools/check-selection.mjs preserves all public exports and planChecks keys
   ]) {
     assert.equal(typeof checkSelection[name], 'function', `missing export ${name}`);
   }
-  assert.equal(verificationPlanSchema, 'owenflow.verification-plan.v1');
+  assert.equal(verificationPlanSchema, 'owenbound.verification-plan.v1');
 
   const fixture = checkout(t);
   fixture.edit(step(3));
@@ -267,11 +267,11 @@ test('tools/check-selection.mjs preserves all public exports and planChecks keys
   assert.deepEqual(Object.keys(full).sort(), ['baseline', 'changed', 'deferred', 'mode', 'reasons', 'selected']);
 });
 
-test('--plan --json emits owenflow.verification-plan.v1 for clean, selective, full, and human modes', (t) => {
+test('--plan --json emits owenbound.verification-plan.v1 for clean, selective, full, and human modes', (t) => {
   const appFixture = appCheckout(t, createOrderExample);
   const clean = appFixture.runPlanJson('--base', appFixture.base);
   assert.equal(clean.status, 0);
-  assert.equal(clean.document.schema, 'owenflow.verification-plan.v1');
+  assert.equal(clean.document.schema, 'owenbound.verification-plan.v1');
   assert.equal(clean.document.mode, 'selective');
   assert.deepEqual(clean.document.baseline, { requested: appFixture.base, commit: appFixture.base });
   assert.equal(clean.document.candidate.head, appFixture.base);
@@ -326,7 +326,7 @@ test('--plan --json emits owenflow.verification-plan.v1 for clean, selective, fu
   // Human CLI mode preserves exact text reporting and exit code.
   const human = appFixture.runCli('--plan', '--base', appFixture.base);
   assert.equal(human.status, 0, human.stderr);
-  assert.match(human.stdout, /Owenflow application isolation passed\./u);
+  assert.match(human.stdout, /Owenbound application isolation passed\./u);
   assert.match(human.stdout, /^Verification mode: selective$/mu);
   assert.match(human.stdout, /^Run domains\/delivery\/steps\/calculate-base-rate\/run\.test\.ts —/mu);
   assert.match(human.stdout, /^Defer workflows\/order\/steps\/price-order\/run\.test\.ts$/mu);
@@ -374,7 +374,7 @@ test('negative control: bare --json without --plan is rejected with exit 1 and e
   }
 });
 
-test('negative control: lint failures emit valid owenflow.verification-plan.v1 JSON with exit 1', (t) => {
+test('negative control: lint failures emit valid owenbound.verification-plan.v1 JSON with exit 1', (t) => {
   const appFixture = appCheckout(t);
   const handler = 'steps/normalize-message/run.ts';
   const originalHandler = appFixture.read(handler);
@@ -383,19 +383,19 @@ test('negative control: lint failures emit valid owenflow.verification-plan.v1 J
   appFixture.write(handler, originalHandler.replace('return {', 'void fetch("https://example.test/");\n  return {'));
   const ambientFail = appFixture.runPlanJson('--base', appFixture.base);
   assert.equal(ambientFail.status, 1);
-  assert.equal(ambientFail.document.schema, 'owenflow.verification-plan.v1');
+  assert.equal(ambientFail.document.schema, 'owenbound.verification-plan.v1');
   assert.equal(ambientFail.document.lint.status, 'failed');
   assert.ok(ambientFail.document.lint.findings.some((finding) => /ambient name fetch/u.test(finding)));
   assert.equal(ambientFail.document.coverage.complete, false);
   assert.ok(ambientFail.document.coverage.limitations.includes('Application isolation lint failed'));
   assert.ok(ambientFail.document.selected.length > 0);
 
-  // 2. Malformed .owenflow-policy.json still produces valid JSON with exit 1.
+  // 2. Malformed .owenbound-policy.json still produces valid JSON with exit 1.
   appFixture.git('restore', '.');
-  appFixture.write('.owenflow-policy.json', '{');
+  appFixture.write('.owenbound-policy.json', '{');
   const malformedPolicy = appFixture.runPlanJson('--base', appFixture.base);
   assert.equal(malformedPolicy.status, 1);
-  assert.equal(malformedPolicy.document.schema, 'owenflow.verification-plan.v1');
+  assert.equal(malformedPolicy.document.schema, 'owenbound.verification-plan.v1');
   assert.equal(malformedPolicy.document.mode, 'full');
   assert.equal(malformedPolicy.document.lint.status, 'failed');
   assert.ok(malformedPolicy.document.lint.findings.length > 0);
@@ -418,9 +418,9 @@ test('negative control: lint failures emit valid owenflow.verification-plan.v1 J
       'node_modules/formatter': locked('formatter', version),
     },
   }));
-  const inventory = JSON.parse(appFixture.read('.owenflow-policy.json'));
+  const inventory = JSON.parse(appFixture.read('.owenbound-policy.json'));
   inventory.isolation.steps[0].private = [helper];
-  appFixture.write('.owenflow-policy.json', JSON.stringify(inventory));
+  appFixture.write('.owenbound-policy.json', JSON.stringify(inventory));
   appFixture.write('package.json', JSON.stringify({ name: 'lint-fail-lock-fixture', private: true, type: 'module', dependencies: deps }));
   appFixture.write(handler, `import { format } from './text.ts';\n${originalHandler.replace("words.join(' ')", "format(words.join(' '))")}`);
   appFixture.write(helper, "import { formatText } from 'formatter';\nexport const format = (text: string) => formatText(text);\n");
@@ -518,7 +518,7 @@ test('negative control: missing baseline emits valid full-mode JSON with candida
   const appFixture = appCheckout(t);
   const missing = appFixture.runPlanJson('--base', 'missing-revision');
   assert.equal(missing.status, 0);
-  assert.equal(missing.document.schema, 'owenflow.verification-plan.v1');
+  assert.equal(missing.document.schema, 'owenbound.verification-plan.v1');
   assert.equal(missing.document.mode, 'full');
   assert.deepEqual(missing.document.baseline, { requested: 'missing-revision', commit: null });
   assert.equal(missing.document.changed, null);
@@ -541,9 +541,9 @@ test('negative control: symlinks fail closed across steps, docs, and policy mani
 
   // 1. Dangling symlink under docs/ must not be skipped as informational markdown or crash hashing.
   mkdirSync(join(appFixture.root, 'docs'), { recursive: true });
-  symlinkSync('/nonexistent/owenflow-symlink-target', join(appFixture.root, 'docs/notes.md'));
+  symlinkSync('/nonexistent/owenbound-symlink-target', join(appFixture.root, 'docs/notes.md'));
   const docLink = appFixture.runPlanJson('--base', appFixture.base);
-  assert.equal(docLink.document.schema, 'owenflow.verification-plan.v1');
+  assert.equal(docLink.document.schema, 'owenbound.verification-plan.v1');
   assert.equal(docLink.document.mode, 'full');
   assert.equal(docLink.document.fallbackReasons[0]?.code, 'doc-file-changed-type');
   assert.equal(docLink.document.candidate.dirty, true);
@@ -563,10 +563,10 @@ test('negative control: symlinks fail closed across steps, docs, and policy mani
   assert.equal(stepLink.document.candidate.dirty, true);
   appFixture.git('restore', '.');
 
-  // 3. Symlinked .owenflow-policy.json still emits valid JSON with exit 1.
-  appFixture.write('alt-policy.json', appFixture.read('.owenflow-policy.json'));
-  rmSync(join(appFixture.root, '.owenflow-policy.json'));
-  symlinkSync('alt-policy.json', join(appFixture.root, '.owenflow-policy.json'));
+  // 3. Symlinked .owenbound-policy.json still emits valid JSON with exit 1.
+  appFixture.write('alt-policy.json', appFixture.read('.owenbound-policy.json'));
+  rmSync(join(appFixture.root, '.owenbound-policy.json'));
+  symlinkSync('alt-policy.json', join(appFixture.root, '.owenbound-policy.json'));
   const policyLink = appFixture.runPlanJson('--base', appFixture.base);
   assert.equal(policyLink.status, 1);
   assert.equal(policyLink.document.mode, 'full');
@@ -627,8 +627,8 @@ test('negative control: hidden tracked paths and untracked/gitignored files fail
   assert.notEqual(untrackedTwo.document.candidate.statusDigest, untrackedOne.document.candidate.statusDigest);
 });
 
-test('--app <root-rel> scopes owenflow-check to a nested monorepo app and fails closed on out-of-app changes and unsafe --app paths', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-check-app-scope-'));
+test('--app <root-rel> scopes owenbound-check to a nested monorepo app and fails closed on out-of-app changes and unsafe --app paths', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-check-app-scope-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const appRel = 'apps/normalize';
   cpSync(normalizeExample, join(root, appRel), {
@@ -675,7 +675,7 @@ test('--app <root-rel> scopes owenflow-check to a nested monorepo app and fails 
   // Human CLI mode with --app runs policy lint --app and reports plan cleanly.
   const human = runCli(['--app', appRel, '--plan', '--base', base]);
   assert.equal(human.status, 0, human.stderr);
-  assert.match(human.stdout, /Owenflow application isolation passed\./u);
+  assert.match(human.stdout, /Owenbound application isolation passed\./u);
   assert.match(human.stdout, /^Verification mode: selective$/mu);
 
   // Out-of-app change (sibling app or root lockfile/workspace) fails closed to full verification.

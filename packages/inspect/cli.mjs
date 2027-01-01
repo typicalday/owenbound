@@ -3,7 +3,7 @@ import { parseArgs } from "node:util"
 import { startInspector } from "./server.mjs"
 import { isRecordingId } from "./filesystem/store.mjs"
 
-const usage = "Usage: owenflow-inspect <recordings-dir> [--port <port>] [--run <invocation-uuid>]"
+const usage = "Usage: owenbound-inspect <recordings-dir> [--port <port>] [--run <invocation-uuid>]"
 
 try {
   const { values, positionals } = parseArgs({
@@ -25,7 +25,7 @@ try {
     const { url } = await startInspector({ directory: positionals[0], port })
     const link = new URL(url)
     if (values.run !== undefined) link.searchParams.set("run", values.run)
-    console.log(`Owenflow Run Inspector\n${link.href}`)
+    console.log(`Owenbound Run Inspector\n${link.href}`)
   }
 } catch (error) {
   console.error(`${error.message}\n${usage}`)

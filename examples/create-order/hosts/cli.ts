@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { WorkflowRunError } from '@typicalday/owenflow';
-import type { InvocationOutcome } from '@typicalday/owenflow/recording';
+import { WorkflowRunError } from '@typicalday/owenbound';
+import type { InvocationOutcome } from '@typicalday/owenbound/recording';
 import { createOrder } from '../create-order.ts';
 import { startInvocation } from './recording.ts';
 import type { RecordingOptions } from './recording.ts';

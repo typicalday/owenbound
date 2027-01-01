@@ -67,7 +67,7 @@ async function createSignedBundleFixture(keyPair: CryptoKeyPair, keyId = 'ed2551
     dependencies: [],
     receiptDigests: [],
     publishedAt: '2026-12-31T00:00:00.000Z',
-    provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+    provenance: { commit: 'a'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.6' },
     crypto,
     signing: { keyId, privateKey: keyPair.privateKey },
   });
@@ -122,7 +122,7 @@ test('verifyDynamicModule fails closed on unsigned manifests, wrong key, 1-byte 
     contentDigest: computed.contentDigest,
     files: computed.files,
     publishedAt: '2026-12-31T00:00:00.000Z',
-    provenance: { commit: null, tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+    provenance: { commit: null, tool: 'owenbound-registry', toolVersion: '0.1.0-rc.6' },
     crypto,
   });
   const resUnsigned = await verifyDynamicModule({
@@ -335,11 +335,11 @@ test('createDynamicWorkerExecutor locks globalOutbound:null, runs defineVerified
   });
 
   const run = await runWorkflow(workflow, {
-    inputs: { input: { text: '  hello owenflow  ' } },
+    inputs: { input: { text: '  hello owenbound  ' } },
   });
-  assert.deepEqual(run.outputs.output, { normalized: 'HELLO OWENFLOW', length: 14 });
+  assert.deepEqual(run.outputs.output, { normalized: 'HELLO OWENBOUND', length: 15 });
   assert.equal(capturedSchema, DYNAMIC_STEP_REQUEST_SCHEMA);
-  assert.ok(capturedIsolateId.startsWith('owenflow-dynamic:'));
+  assert.ok(capturedIsolateId.startsWith('owenbound-dynamic:'));
   assert.ok(capturedCode !== undefined);
   assert.equal(capturedCode.globalOutbound, null);
   assert.equal(capturedCode.compatibilityDate, '2025-06-17');

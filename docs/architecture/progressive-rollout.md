@@ -1,25 +1,25 @@
 # Progressive Step Rollout and Canonical Digesting
 
-Owenflow supports **progressive step replacement** (`@typicalday/owenflow/rollout`) so teams can migrate an enrolled workflow step from a legacy implementation to a candidate implementation through controlled `legacy`, `compare`, and `candidate` phases—without altering `src/core/`, without introducing non-deterministic sampling, and without leaking raw artifact payloads into telemetry.
+Owenbound supports **progressive step replacement** (`@typicalday/owenbound/rollout`) so teams can migrate an enrolled workflow step from a legacy implementation to a candidate implementation through controlled `legacy`, `compare`, and `candidate` phases—without altering `src/core/`, without introducing non-deterministic sampling, and without leaking raw artifact payloads into telemetry.
 
-Rollout determinism and output comparison build directly on `canonicalDigest` exported from `@typicalday/owenflow/verification`, reusing RFC 8785 canonical JSON (`canonicalJson`) and SHA-256 across Node.js and Cloudflare `workerd`.
+Rollout determinism and output comparison build directly on `canonicalDigest` exported from `@typicalday/owenbound/verification`, reusing RFC 8785 canonical JSON (`canonicalJson`) and SHA-256 across Node.js and Cloudflare `workerd`.
 
 ## Architectural overview
 
-Progressive rollout wraps any standard Owenflow `Step` from outside the core engine:
+Progressive rollout wraps any standard Owenbound `Step` from outside the core engine:
 
 - **`src/core/` remains untouched:** Graph compilation, schema validation, deep-frozen snapshots, cooperative cancellation, and provenance traces keep identical semantics regardless of whether a step is plain or rollout-wrapped.
-- **Portable across Node.js and Cloudflare `workerd`:** `src/rollout/` contains zero Node built-ins, zero timers (`setTimeout`/`setInterval`), zero network globals, and zero third-party dependencies beyond `@typicalday/owenflow`'s single runtime dependency (`@cfworker/json-schema`).
+- **Portable across Node.js and Cloudflare `workerd`:** `src/rollout/` contains zero Node built-ins, zero timers (`setTimeout`/`setInterval`), zero network globals, and zero third-party dependencies beyond `@typicalday/owenbound`'s single runtime dependency (`@cfworker/json-schema`).
 - **Metadata-only observability by default:** Telemetry hooks report rollout decisions, digest match classifications, timeout/budget outcomes, and durations—never raw input or output artifact values and never raw host exception text.
 
 ```mermaid
 flowchart TB
-  subgraph Core["Unchanged Core Engine (@typicalday/owenflow — src/core/)"]
+  subgraph Core["Unchanged Core Engine (@typicalday/owenbound — src/core/)"]
     Workflow["CompiledWorkflow & runWorkflow"]
     Contracts["ArtifactDefinition Schemas & Frozen Snapshots"]
   end
 
-  subgraph Verification["Verification Primitives (@typicalday/owenflow/verification — src/verification/)"]
+  subgraph Verification["Verification Primitives (@typicalday/owenbound/verification — src/verification/)"]
     CanonJson["canonicalJson (RFC 8785)"]
     CanonDigest["canonicalDigest (RFC 8785 + SHA-256)"]
   end
@@ -28,7 +28,7 @@ flowchart TB
     ByteBudget["capturedJsonSize (UTF-8 byte & 512-depth cap)"]
   end
 
-  subgraph Rollout["Progressive Rollout (@typicalday/owenflow/rollout — src/rollout/)"]
+  subgraph Rollout["Progressive Rollout (@typicalday/owenbound/rollout — src/rollout/)"]
     Controller["createRolloutController (mode, uint32 cohort sampling, budgets, timeouts)"]
     Wrapper["wrapStepWithRollout (Step -> Step)"]
     LegacyStep["Legacy Step Handler"]
@@ -47,17 +47,17 @@ flowchart TB
   Controller -. "metadata only (zero payloads)" .-> Telemetry
 ```
 
-## Shared `canonicalDigest` primitive (`@typicalday/owenflow/verification`)
+## Shared `canonicalDigest` primitive (`@typicalday/owenbound/verification`)
 
-`@typicalday/owenflow/verification` exports `canonicalDigest` alongside `canonicalJson` so every subsystem that needs a cross-runtime content digest uses the exact same canonicalization and hashing pipeline:
+`@typicalday/owenbound/verification` exports `canonicalDigest` alongside `canonicalJson` so every subsystem that needs a cross-runtime content digest uses the exact same canonicalization and hashing pipeline:
 
 1. **Strict RFC 8785 serialization:** Serializes any strict JSON value via `canonicalJson` (UTF-16 code-unit key ordering, finite numbers with `-0` normalized to `0`, well-formed Unicode strings, dense arrays, plain objects only, cycle rejection).
 2. **SHA-256 hashing via WebCrypto or injected hasher:** Encodes the canonical JSON string as UTF-8 and hashes it to a `sha256:<64-hex>` digest using `crypto.subtle.digest("SHA-256", ...)` (or an injected `ReceiptHasher`), guaranteeing bit-identical digests across Node.js (`>=22.13.0`) and Cloudflare `workerd`.
-3. **Reuse across Owenflow layers:** `canonicalDigest` serves progressive rollout cohort sampling and output comparison (`src/rollout/`), content-addressed verification identities and receipts (`src/verification/`), dynamic module verification (`src/dynamic/`), and registry impact planning (`src/registry/`).
+3. **Reuse across Owenbound layers:** `canonicalDigest` serves progressive rollout cohort sampling and output comparison (`src/rollout/`), content-addressed verification identities and receipts (`src/verification/`), dynamic module verification (`src/dynamic/`), and registry impact planning (`src/registry/`).
 
 ## Rollout modes (`legacy | compare | candidate`)
 
-`createRolloutController` governs execution across three explicit modes, and `wrapStepWithRollout` binds a legacy step and a candidate step (sharing the exact same input/output artifact contracts) into a single Owenflow `Step`:
+`createRolloutController` governs execution across three explicit modes, and `wrapStepWithRollout` binds a legacy step and a candidate step (sharing the exact same input/output artifact contracts) into a single Owenbound `Step`:
 
 | Mode | Authoritative Output | Candidate Execution | Failure & Timeout Behavior | Intended Stage |
 | --- | --- | --- | --- | --- |
@@ -98,7 +98,7 @@ To preserve strict `workerd` compatibility and satisfy `.dev/runtime-boundaries.
 
 ## Metadata-only telemetry hygiene
 
-Rollout telemetry follows the same privacy-by-default rule as `@typicalday/owenflow/recording` and `TraceEvent`:
+Rollout telemetry follows the same privacy-by-default rule as `@typicalday/owenbound/recording` and `TraceEvent`:
 
 - **Permitted fields:** Step ID, rollout mode (`legacy` / `compare` / `candidate`), cohort sampling decision, execution path (`legacy` / `candidate`), comparison verdict (`matched`, `mismatched`, `candidate-error`, `candidate-timeout`, `budget-exceeded`, `skipped`), canonical output digests (when within budget), and duration measurements (using an injectable `RuntimeClock` or `performance.now`).
 - **Forbidden fields:** Raw input artifacts, raw legacy or candidate output payloads, field diffs containing user data, and raw thrown error messages or stack traces from handlers.
@@ -108,8 +108,8 @@ Rollout telemetry follows the same privacy-by-default rule as `@typicalday/owenf
 
 | Concern | Specification |
 | --- | --- |
-| Package export | `@typicalday/owenflow/rollout` (`./rollout` -> `./dist/src/rollout/index.js` & `.d.ts`) |
-| `tsconfig.json` path | `"@typicalday/owenflow/rollout": ["./src/rollout/index.ts"]` |
+| Package export | `@typicalday/owenbound/rollout` (`./rollout` -> `./dist/src/rollout/index.js` & `.d.ts`) |
+| `tsconfig.json` path | `"@typicalday/owenbound/rollout": ["./src/rollout/index.ts"]` |
 | Published `files` entry | `dist/src/rollout` |
 | Runtime boundary (`.dev/runtime-boundaries.mjs`) | `src/rollout/**` may import only relative modules under `src/rollout/`, `src/verification/`, `src/core/`, and `src/recording/byte-budget.ts` (plus type-only `src/recording/types.ts`). Zero `node:*`, zero third-party packages, zero `fetch`, `process`, `console`, `setTimeout`, or `setInterval`. Lower layers (`src/core/`, `src/recording/`, `src/verification/`, `src/registry/`) cannot import from `src/rollout/`. |
 | Dependencies | Zero new runtime dependencies (root `package.json` `dependencies` remains strictly `@cfworker/json-schema`). |

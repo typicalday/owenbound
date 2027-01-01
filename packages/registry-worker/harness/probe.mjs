@@ -7,7 +7,7 @@ import {
   createWebCryptoReceiptCrypto,
   extractSha256Hex,
   receiptObjectKey,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 import {
   REVERSE_DEPS_SCHEMA,
   computeEd25519KeyId,
@@ -85,7 +85,7 @@ export default {
         node: 'workerd',
         platform: 'workerd',
         arch: 'wasm',
-        owenflowVersion: '0.1.0-rc.5',
+        owenboundVersion: '0.1.0-rc.5',
         runnerArgs: [],
       },
       policyDigest: `sha256:${'c'.repeat(64)}`,
@@ -98,7 +98,7 @@ export default {
       provenance: {
         recordedAt: '2026-12-31T12:00:00Z',
         commit: 'd'.repeat(40),
-        tool: 'owenflow-check',
+        tool: 'owenbound-check',
         toolVersion: '0.1.0-rc.5',
       },
       crypto: webCrypto,
@@ -126,7 +126,7 @@ export default {
       provenance: {
         recordedAt: '2026-12-31T12:00:00Z',
         commit: 'd'.repeat(40),
-        tool: 'owenflow-check',
+        tool: 'owenbound-check',
         toolVersion: '0.1.0-rc.5',
       },
       crypto: webCrypto,
@@ -147,7 +147,7 @@ export default {
       provenance: {
         recordedAt: '2026-12-31T12:00:00Z',
         commit: 'd'.repeat(40),
-        tool: 'owenflow-check',
+        tool: 'owenbound-check',
         toolVersion: '0.1.0-rc.5',
       },
       crypto: webCrypto,

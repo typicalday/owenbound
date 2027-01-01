@@ -2,7 +2,7 @@ import { relative } from 'node:path';
 
 const { default: ts } = await import('typescript').catch((error) => {
   if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
-  throw new Error('Install TypeScript in the trusted policy tool installation to run the Owenflow step checker.', { cause: error });
+  throw new Error('Install TypeScript in the trusted policy tool installation to run the Owenbound step checker.', { cause: error });
 });
 
 export { ts };

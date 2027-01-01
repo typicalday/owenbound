@@ -1,4 +1,4 @@
-name = "owenflow-registry-worker"
+name = "owenbound-registry-worker"
 main = "src/index.ts"
 compatibility_date = "2025-06-17"
 workers_dev = false
@@ -17,7 +17,7 @@ CATALOG_OBJECT_NAME = "default"
 
 [[r2_buckets]]
 binding = "REGISTRY_BUCKET"
-bucket_name = "owenflow-registry"
+bucket_name = "owenbound-registry"
 
 [[durable_objects.bindings]]
 name = "REGISTRY_CATALOG"

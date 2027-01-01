@@ -19,8 +19,8 @@ import {
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-function createFixtureTarball(t, { name = '@typicalday/owenflow', version = '0.1.0-rc.3' } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-tarball-fixture-'));
+function createFixtureTarball(t, { name = '@typicalday/owenbound', version = '0.1.0-rc.3' } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-tarball-fixture-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const stage = join(root, 'stage');
@@ -61,19 +61,19 @@ function createFixtureTarball(t, { name = '@typicalday/owenflow', version = '0.1
 test('verifyRetainedTarball and extractVerifiedTarball resolve exports strictly from the verified tarball', (t) => {
   const fixture = createFixtureTarball(t);
   const verified = verifyRetainedTarball(fixture.packageDir, {
-    expectedName: '@typicalday/owenflow',
+    expectedName: '@typicalday/owenbound',
     expectedVersion: '0.1.0-rc.3',
   });
   assert.equal(verified.filename, fixture.filename);
   assert.equal(verified.digest, fixture.digest);
 
   const extracted = extractVerifiedTarball(verified.tarballPath, join(fixture.root, 'unpacked'), {
-    expectedName: '@typicalday/owenflow',
+    expectedName: '@typicalday/owenbound',
     expectedVersion: '0.1.0-rc.3',
   });
-  const coreEntry = resolveTarballExport('@typicalday/owenflow', extracted.exportsMap);
-  const recordingEntry = resolveTarballExport('@typicalday/owenflow/recording', extracted.exportsMap);
-  const r2Entry = resolveTarballExport('@typicalday/owenflow/adapters/r2', extracted.exportsMap);
+  const coreEntry = resolveTarballExport('@typicalday/owenbound', extracted.exportsMap);
+  const recordingEntry = resolveTarballExport('@typicalday/owenbound/recording', extracted.exportsMap);
+  const r2Entry = resolveTarballExport('@typicalday/owenbound/adapters/r2', extracted.exportsMap);
   assert.ok(coreEntry.startsWith(extracted.packageRoot));
   assert.ok(recordingEntry.startsWith(extracted.packageRoot));
   assert.ok(r2Entry.startsWith(extracted.packageRoot));
@@ -85,7 +85,7 @@ test('verifyRetainedTarball and extractVerifiedTarball resolve exports strictly 
   });
 
   assert.throws(
-    () => resolveTarballExport('@typicalday/owenflow/adapters/filesystem', extracted.exportsMap),
+    () => resolveTarballExport('@typicalday/owenbound/adapters/filesystem', extracted.exportsMap),
     /is not declared in the verified package tarball/u,
   );
 });
@@ -93,14 +93,14 @@ test('verifyRetainedTarball and extractVerifiedTarball resolve exports strictly 
 test('negative controls reject tampered tarballs, invalid SHA256SUMS, missing options, and non-tarball bundle inputs', (t) => {
   assert.throws(
     () => resolvePackageDirOption({ argv: [], env: {} }),
-    /Pass --package-dir <dir> or set OWENFLOW_PACKAGE_DIR/u,
+    /Pass --package-dir <dir> or set OWENBOUND_PACKAGE_DIR/u,
   );
   assert.equal(
-    resolvePackageDirOption({ argv: ['--package-dir', '/tmp/pkg-a'], env: { OWENFLOW_PACKAGE_DIR: '/tmp/pkg-b' } }),
+    resolvePackageDirOption({ argv: ['--package-dir', '/tmp/pkg-a'], env: { OWENBOUND_PACKAGE_DIR: '/tmp/pkg-b' } }),
     '/tmp/pkg-a',
   );
   assert.equal(
-    resolvePackageDirOption({ argv: [], env: { OWENFLOW_PACKAGE_DIR: '/tmp/pkg-b' } }),
+    resolvePackageDirOption({ argv: [], env: { OWENBOUND_PACKAGE_DIR: '/tmp/pkg-b' } }),
     '/tmp/pkg-b',
   );
 
@@ -108,18 +108,18 @@ test('negative controls reject tampered tarballs, invalid SHA256SUMS, missing op
   for (const [badSums, pattern] of [
     ['', /exactly one checksum entry/u],
     [`${validHash}  a.tgz\n${validHash}  b.tgz\n`, /exactly one checksum entry/u],
-    ['not-a-hash  typicalday-owenflow-0.1.0-rc.3.tgz\n', /Malformed SHA256SUMS/u],
+    ['not-a-hash  typicalday-owenbound-0.1.0-rc.3.tgz\n', /Malformed SHA256SUMS/u],
     [`${validHash}  ../escape.tgz\n`, /Malformed SHA256SUMS/u],
-    [`${validHash}  typicalday-owenflow-9.9.9.tgz\n`, /Expected SHA256SUMS to reference/u],
+    [`${validHash}  typicalday-owenbound-9.9.9.tgz\n`, /Expected SHA256SUMS to reference/u],
   ]) {
-    assert.throws(() => parseSha256Sums(badSums, 'typicalday-owenflow-0.1.0-rc.3.tgz'), pattern);
+    assert.throws(() => parseSha256Sums(badSums, 'typicalday-owenbound-0.1.0-rc.3.tgz'), pattern);
   }
 
   const tampered = createFixtureTarball(t);
   writeFileSync(tampered.tarballPath, Buffer.concat([readFileSync(tampered.tarballPath), Buffer.from('x')]));
   assert.throws(
     () => verifyRetainedTarball(tampered.packageDir, {
-      expectedName: '@typicalday/owenflow',
+      expectedName: '@typicalday/owenbound',
       expectedVersion: '0.1.0-rc.3',
     }),
     /SHA-256 mismatch/u,
@@ -129,7 +129,7 @@ test('negative controls reject tampered tarballs, invalid SHA256SUMS, missing op
   rmSync(join(missingSums.packageDir, 'SHA256SUMS'));
   assert.throws(
     () => verifyRetainedTarball(missingSums.packageDir, {
-      expectedName: '@typicalday/owenflow',
+      expectedName: '@typicalday/owenbound',
       expectedVersion: '0.1.0-rc.3',
     }),
     /Missing SHA256SUMS/u,
@@ -138,7 +138,7 @@ test('negative controls reject tampered tarballs, invalid SHA256SUMS, missing op
   const wrongVersion = createFixtureTarball(t, { version: '0.1.0-rc.4' });
   assert.throws(
     () => extractVerifiedTarball(wrongVersion.tarballPath, join(wrongVersion.root, 'unpacked'), {
-      expectedName: '@typicalday/owenflow',
+      expectedName: '@typicalday/owenbound',
       expectedVersion: '0.1.0-rc.3',
     }),
     /Unexpected packed package version/u,
@@ -146,13 +146,13 @@ test('negative controls reject tampered tarballs, invalid SHA256SUMS, missing op
 
   const valid = createFixtureTarball(t);
   const extracted = extractVerifiedTarball(valid.tarballPath, join(valid.root, 'unpacked'), {
-    expectedName: '@typicalday/owenflow',
+    expectedName: '@typicalday/owenbound',
     expectedVersion: '0.1.0-rc.3',
   });
   const baseInputs = [
-    resolveTarballExport('@typicalday/owenflow', extracted.exportsMap),
-    resolveTarballExport('@typicalday/owenflow/recording', extracted.exportsMap),
-    resolveTarballExport('@typicalday/owenflow/adapters/r2', extracted.exportsMap),
+    resolveTarballExport('@typicalday/owenbound', extracted.exportsMap),
+    resolveTarballExport('@typicalday/owenbound/recording', extracted.exportsMap),
+    resolveTarballExport('@typicalday/owenbound/adapters/r2', extracted.exportsMap),
   ];
 
   assert.throws(
@@ -182,7 +182,7 @@ test('negative controls reject tampered tarballs, invalid SHA256SUMS, missing op
 });
 
 test('run-checks builds once, skips prepack in check:package, and passes the retained tarball to workerd', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'owenflow-single-build-'));
+  const root = mkdtempSync(join(tmpdir(), 'owenbound-single-build-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
   const write = (rel, contents) => {
@@ -199,8 +199,8 @@ test('run-checks builds once, skips prepack in check:package, and passes the ret
     import { appendFileSync } from 'node:fs';
     appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
       args: process.argv.slice(2),
-      skipPrepack: process.env.OWENFLOW_SKIP_PREPACK ?? null,
-      packageDir: process.env.OWENFLOW_PACKAGE_DIR ?? null,
+      skipPrepack: process.env.OWENBOUND_SKIP_PREPACK ?? null,
+      packageDir: process.env.OWENBOUND_PACKAGE_DIR ?? null,
     }) + '\\n');
   `);
 
@@ -234,7 +234,7 @@ test('GitHub Checks workflow reuses the retained tarball in workerd-smoke withou
   assert.match(checksSection, /mode:\s*\$\{\{\s*steps\.verify\.outputs\.mode\s*\}\}/u);
   assert.match(checksSection, /workerd:\s*\$\{\{\s*steps\.verify\.outputs\.workerd\s*\}\}/u);
   assert.match(workerdSection, /actions\/download-artifact@[0-9a-f]{40}/u);
-  assert.match(workerdSection, /owenflow-tested-package-\$\{\{\s*github\.event_name\s*\}\}-\$\{\{\s*github\.sha\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}-\$\{\{\s*needs\.checks\.outputs\.mode\s*\}\}/u);
+  assert.match(workerdSection, /owenbound-tested-package-\$\{\{\s*github\.event_name\s*\}\}-\$\{\{\s*github\.sha\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}-\$\{\{\s*needs\.checks\.outputs\.mode\s*\}\}/u);
   assert.match(workerdSection, /sha256sum --check --strict SHA256SUMS/u);
   assert.match(workerdSection, /npm ci --ignore-scripts/u);
   assert.match(workerdSection, /npm --prefix \.dev\/workerd ci --ignore-scripts/u);

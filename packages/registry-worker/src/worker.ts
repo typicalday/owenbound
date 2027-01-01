@@ -9,11 +9,11 @@ import {
   normalizeRemoteReceiptTrustPolicy,
   trustPolicyVerifyOptions,
   verifyVerificationReceipt,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 import type {
   ReceiptCrypto,
   Sha256Digest,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 import type {
   DurableObjectStubLike,
   ExecutionContextLike,
@@ -232,7 +232,7 @@ function checkWriteAuthorization(request: Request, env: RegistryWorkerEnv): Resp
     return jsonResponse(
       { error: 'UNAUTHORIZED', message: 'Missing or malformed Bearer authorization header' },
       401,
-      { 'www-authenticate': 'Bearer realm="owenflow-registry"' },
+      { 'www-authenticate': 'Bearer realm="owenbound-registry"' },
     );
   }
   const supplied = authHeader.slice('Bearer '.length);
@@ -240,7 +240,7 @@ function checkWriteAuthorization(request: Request, env: RegistryWorkerEnv): Resp
     return jsonResponse(
       { error: 'UNAUTHORIZED', message: 'Invalid Bearer authorization token' },
       401,
-      { 'www-authenticate': 'Bearer realm="owenflow-registry"' },
+      { 'www-authenticate': 'Bearer realm="owenbound-registry"' },
     );
   }
   return null;
@@ -324,7 +324,7 @@ async function handleReceiptRequest(
         status: 200,
         headers: {
           'cache-control': 'private, no-store',
-          'x-owenflow-identity-digest': digest,
+          'x-owenbound-identity-digest': digest,
         },
       });
     } catch (error) {
@@ -341,7 +341,7 @@ async function handleReceiptRequest(
       if (receipt === null) {
         return jsonResponse({ error: 'NOT_FOUND', message: `No receipt found for ${digest}` }, 404);
       }
-      return jsonResponse(receipt, 200, { 'x-owenflow-identity-digest': digest });
+      return jsonResponse(receipt, 200, { 'x-owenbound-identity-digest': digest });
     } catch (error) {
       if (error instanceof ReceiptIntegrityError) {
         return jsonResponse({
@@ -407,7 +407,7 @@ async function handleReceiptRequest(
     try {
       const result = await receiptStore.put(verified.receipt);
       const status = result.status === 'written' ? 201 : 200;
-      return jsonResponse(result, status, { 'x-owenflow-identity-digest': digest });
+      return jsonResponse(result, status, { 'x-owenbound-identity-digest': digest });
     } catch (error) {
       if (error instanceof ReceiptConflictError) {
         return jsonResponse({
@@ -525,7 +525,7 @@ async function handleManifestRequest(
         message: loaded.message,
       }, 502);
     }
-    return jsonResponse(loaded.manifest, 200, { 'x-owenflow-manifest-digest': digest });
+    return jsonResponse(loaded.manifest, 200, { 'x-owenbound-manifest-digest': digest });
   }
 
   if (request.method === 'PUT') {
@@ -653,8 +653,8 @@ async function handleManifestRequest(
       },
       doResponse.status,
       {
-        'x-owenflow-manifest-digest': digest,
-        'x-owenflow-catalog-epoch': String(catalogEpoch),
+        'x-owenbound-manifest-digest': digest,
+        'x-owenbound-catalog-epoch': String(catalogEpoch),
       },
     );
   }
@@ -816,7 +816,7 @@ async function handleReverseDepsRequest(
       [...verifiedByDigest.values()],
     );
     return jsonResponse(result, 200, {
-      'x-owenflow-catalog-epoch': String(result.catalogEpoch),
+      'x-owenbound-catalog-epoch': String(result.catalogEpoch),
     });
   } catch (error) {
     if (error instanceof ReverseDepCycleError) {
@@ -848,7 +848,7 @@ export function createRegistryWorkerHandler(): RegistryWorkerHandler {
         if (request.method !== 'GET') {
           return jsonResponse({ error: 'METHOD_NOT_ALLOWED', message: 'Use GET' }, 405, { allow: 'GET' });
         }
-        return jsonResponse({ ok: true, service: 'owenflow-registry-worker' }, 200);
+        return jsonResponse({ ok: true, service: 'owenbound-registry-worker' }, 200);
       }
 
       let maxBytes: number;

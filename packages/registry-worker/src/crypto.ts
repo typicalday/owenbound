@@ -1,11 +1,11 @@
 import {
   createWebCryptoReceiptCrypto,
   decodeBase64Url,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 import type {
   ReceiptCrypto,
   RemoteReceiptTrustPolicy,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 import type { RegistryWorkerEnv } from './cloudflare-types.ts';
 
 const utf8Encoder = new TextEncoder();

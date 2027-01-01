@@ -2,7 +2,7 @@ import { constants } from "node:fs"
 import { link, lstat, mkdir, open, readdir, unlink } from "node:fs/promises"
 import { randomUUID } from "node:crypto"
 import { join, resolve } from "node:path"
-import { decodeInvocationRecord } from "@typicalday/owenflow/recording/format"
+import { decodeInvocationRecord } from "@typicalday/owenbound/recording/format"
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/
 

@@ -7,7 +7,7 @@ const tests :Workerd.Config = (services = [
     compatibilityDate = "2025-06-17",
     modules = [(name = "worker", esModule = embed "app.mjs")],
     durableObjectNamespaces = [
-      (className = "RegistryCatalogDO", uniqueKey = "owenflow-registry-catalog", enableSql = true),
+      (className = "RegistryCatalogDO", uniqueKey = "owenbound-registry-catalog", enableSql = true),
     ],
     durableObjectStorage = (localDisk = "do-storage"),
     bindings = [

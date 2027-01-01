@@ -19,18 +19,18 @@ function resolveVerificationEntry(root) {
   if (existsSync(distPath)) return distPath;
   const srcPath = join(root, 'src/verification/index.ts');
   if (existsSync(srcPath)) return srcPath;
-  throw new Error('Could not resolve @typicalday/owenflow/verification');
+  throw new Error('Could not resolve @typicalday/owenbound/verification');
 }
 
 const verificationEntry = resolveVerificationEntry(repoRoot);
 const boundaryPlugin = {
-  name: 'owenflow-workerd-verification-resolve',
+  name: 'owenbound-workerd-verification-resolve',
   setup(buildApi) {
     buildApi.onResolve({ filter: /^[^./]/ }, (args) => {
       if (args.path.startsWith('node:')) {
         return { errors: [{ text: `Forbidden Node.js built-in import in workerd bundle: ${args.path}` }] };
       }
-      if (args.path === '@typicalday/owenflow/verification') {
+      if (args.path === '@typicalday/owenbound/verification') {
         return { path: verificationEntry };
       }
       if (args.path === '@cfworker/json-schema') {
@@ -38,7 +38,7 @@ const boundaryPlugin = {
           return undefined;
         }
         return {
-          errors: [{ text: `Direct import of @cfworker/json-schema is forbidden outside Owenflow core: ${args.importer}` }],
+          errors: [{ text: `Direct import of @cfworker/json-schema is forbidden outside Owenbound core: ${args.importer}` }],
         };
       }
       return {
@@ -48,7 +48,7 @@ const boundaryPlugin = {
   },
 };
 
-const tempDir = mkdtempSync(join(tmpdir(), 'owenflow-registry-workerd-'));
+const tempDir = mkdtempSync(join(tmpdir(), 'owenbound-registry-workerd-'));
 try {
   const bundleOptions = {
     bundle: true,

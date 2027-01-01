@@ -1,7 +1,7 @@
 import type { ArtifactMap, ArtifactValues, DeepReadonly, RuntimeClock, Step, StepContext } from '../core/index.ts';
 import type { ReceiptHasher, Sha256Digest } from '../verification/index.ts';
 
-export const ROLLOUT_TELEMETRY_SCHEMA = 'owenflow.rollout-telemetry.v1' as const;
+export const ROLLOUT_TELEMETRY_SCHEMA = 'owenbound.rollout-telemetry.v1' as const;
 export const DEFAULT_ROLLOUT_COMPARE_BYTES = 64 * 1024;
 export const MAX_ROLLOUT_COMPARE_BYTES = 1024 * 1024;
 export const UINT32_RANGE = 0x1_0000_0000;

@@ -21,10 +21,10 @@ export function resolvePackageDirOption({ argv = process.argv.slice(2), env = pr
       'package-dir': { type: 'string' },
     },
   });
-  const packageDir = values['package-dir'] ?? env.OWENFLOW_PACKAGE_DIR;
+  const packageDir = values['package-dir'] ?? env.OWENBOUND_PACKAGE_DIR;
   assert.ok(
     typeof packageDir === 'string' && packageDir.trim().length > 0,
-    'Pass --package-dir <dir> or set OWENFLOW_PACKAGE_DIR to the retained package directory containing SHA256SUMS and the .tgz tarball.',
+    'Pass --package-dir <dir> or set OWENBOUND_PACKAGE_DIR to the retained package directory containing SHA256SUMS and the .tgz tarball.',
   );
   return resolve(packageDir);
 }
@@ -157,7 +157,7 @@ export function assertBundledFromTarball(inputPaths, { cwd, repoRoot, packageRoo
       `Bundled repository src/ file instead of the verified tarball: ${normalized}`,
     );
     assert.ok(
-      !/(?:^|\/)(?:packages\/inspect|node_modules\/@typicalday\/owenflow-inspect)\//u.test(normalized),
+      !/(?:^|\/)(?:packages\/inspect|node_modules\/@typicalday\/owenbound-inspect)\//u.test(normalized),
       `Bundled optional inspector module into the Worker bundle: ${normalized}`,
     );
   }

@@ -1,5 +1,5 @@
-import { createInvocationRecorder } from '@typicalday/owenflow/recording';
-import type { RecordingPolicy, RecordingSink } from '@typicalday/owenflow/recording';
+import { createInvocationRecorder } from '@typicalday/owenbound/recording';
+import type { RecordingPolicy, RecordingSink } from '@typicalday/owenbound/recording';
 import { orderWorkflow } from '../workflows/order/workflow.ts';
 
 export interface RecordingOptions {

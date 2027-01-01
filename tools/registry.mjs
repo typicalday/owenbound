@@ -81,8 +81,8 @@ export const {
   verifyReleaseCatalogEntry,
 } = registryCore;
 
-export const LOCAL_CATALOG_SCHEMA = 'owenflow.local-catalog.v1';
-export const REGISTRY_REUSE_SCHEMA = 'owenflow.registry-reuse.v1';
+export const LOCAL_CATALOG_SCHEMA = 'owenbound.local-catalog.v1';
+export const REGISTRY_REUSE_SCHEMA = 'owenbound.registry-reuse.v1';
 export const DEFAULT_HTTP_REGISTRY_TIMEOUT_MS = 10_000;
 export const DEFAULT_HTTP_REGISTRY_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -984,14 +984,14 @@ function buildRegistryBackend(values, { cwd, env, fetchImpl }) {
 
 function usageText() {
   return [
-    'Usage: owenflow-registry <command> [options]',
+    'Usage: owenbound-registry <command> [options]',
     '',
     'Commands:',
     '  publish   Create/sign/publish a ModuleManifestV1 (and optional receipts) to a local or remote registry',
     '  verify    Verify a ModuleManifestV1, ReleaseCatalogEntryV1, and optionally referenced verification receipts',
     '  query     Query manifests, catalog releases, or deterministic reverse dependencies (--reverse-deps)',
     '  reuse     Evaluate fail-closed verification receipt reuse for a manifest or identity digest list',
-    '  impact    Plan reverse-dependency verification obligations with signed receipt reuse (owenflow.impact-plan.v1)',
+    '  impact    Plan reverse-dependency verification obligations with signed receipt reuse (owenbound.impact-plan.v1)',
     '',
     'Common options:',
     '  --registry-dir <dir>             Local file-backed registry directory',
@@ -1083,7 +1083,7 @@ async function handlePublish(values, context) {
         publishedAt: values['published-at'] ?? raw.publishedAt ?? new Date().toISOString(),
         provenance: raw.provenance ?? {
           commit: values.commit ?? null,
-          tool: 'owenflow-registry',
+          tool: 'owenbound-registry',
           toolVersion,
         },
         crypto: nodeReceiptCrypto,
@@ -1107,7 +1107,7 @@ async function handlePublish(values, context) {
       publishedAt: values['published-at'] ?? new Date().toISOString(),
       provenance: {
         commit: values.commit ?? null,
-        tool: 'owenflow-registry',
+        tool: 'owenbound-registry',
         toolVersion,
       },
       crypto: nodeReceiptCrypto,
@@ -1842,7 +1842,7 @@ export async function runRegistryCli(argv, options = {}) {
     case 'impact':
       return handleImpact(values, context);
     default:
-      throw new Error(`Unknown owenflow-registry command: ${command}`);
+      throw new Error(`Unknown owenbound-registry command: ${command}`);
   }
 }
 

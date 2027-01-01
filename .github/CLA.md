@@ -1,8 +1,8 @@
 # Contributor License Agreement (Individual)
 
-**Owenflow — Copyright Assignment Agreement — Version 1.0**
+**Owenbound — Copyright Assignment Agreement — Version 1.0**
 
-Thank you for your interest in contributing to **Owenflow**, a project owned by
+Thank you for your interest in contributing to **Owenbound**, a project owned by
 **Typical Day LLC** ("we", "us", or "Typical Day"). This Contributor License
 Agreement ("Agreement") sets out the terms under which you contribute. It exists
 so that Typical Day is the sole owner of the project's copyright and can license
@@ -11,14 +11,14 @@ other open-source or commercial licenses, or under any future license.
 
 By signing this Agreement (including electronically, e.g. by commenting on a pull
 request in the manner our automated tooling instructs), you accept and agree to
-these terms for your present and future Contributions to Owenflow.
+these terms for your present and future Contributions to Owenbound.
 
 ## 1. Definitions
 
 - **"You"** (or **"Your"**) means the individual who signs this Agreement.
 - **"Contribution"** means any original work of authorship, including any
   modifications or additions to an existing work, that You intentionally submit
-  to us for inclusion in, or documentation of, Owenflow. "Submit" means any form
+  to us for inclusion in, or documentation of, Owenbound. "Submit" means any form
   of communication sent to us or our representatives, including but not limited to
   communication on source-code control systems, issue trackers, and mailing
   lists, but excluding communication that You conspicuously mark in writing as
@@ -27,7 +27,7 @@ these terms for your present and future Contributions to Owenflow.
   copyright, moral, and neighboring rights, as appropriate, for the full term of
   their existence.
 - **"Material"** means the software, documentation, and other works of authorship
-  made available by us to third parties as Owenflow.
+  made available by us to third parties as Owenbound.
 
 ## 2. Assignment of Copyright
 
@@ -121,4 +121,4 @@ involvement with the project.
 ---
 
 **By signing, You agree to the terms above for Your present and future
-Contributions to Owenflow.**
+Contributions to Owenbound.**

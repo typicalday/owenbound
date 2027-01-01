@@ -1,4 +1,4 @@
-import { ArtifactDefinition } from '@typicalday/owenflow/artifact';
+import { ArtifactDefinition } from '@typicalday/owenbound/artifact';
 import type { DeliveryBudget, PurchaseLimit, Quote, StockAllocation } from './interfaces.ts';
 import { allocationSchema, deliveryBudgetSchema, deliverySchema, purchaseLimitSchema } from './schemas.ts';
 

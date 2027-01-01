@@ -37,7 +37,7 @@ try {
   });
   if (values.help) {
     console.log(
-      'Usage: owenflow-check [--app <root-rel>] [--base <git-revision>] [--full] [--plan [--json]] ' +
+      'Usage: owenbound-check [--app <root-rel>] [--base <git-revision>] [--full] [--plan [--json]] ' +
       '[--receipt-store <dir>] [--remote-receipt-store <url>] [--remote-receipt-auth-env <env>] [--allow-unsigned-remote] ' +
       '[--use-receipts] [--write-receipts] [--verify-key <pub.pem>] [--sign-key <priv.pem>]',
     );

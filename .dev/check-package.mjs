@@ -23,7 +23,7 @@ const { values } = parseArgs({
   },
 });
 assert.ok(!(values['smoke-only'] && values.suite), 'Use --smoke-only on its own.');
-const skipBuild = Boolean(values['skip-build']) || process.env.OWENFLOW_SKIP_PREPACK === '1';
+const skipBuild = Boolean(values['skip-build']) || process.env.OWENBOUND_SKIP_PREPACK === '1';
 const fullExamples = !values['smoke-only'] && !values.suite;
 const recordingSuite = 'tests/recording.test.mjs';
 const checksInspector = fullExamples || values.suite?.includes(recordingSuite);
@@ -32,7 +32,7 @@ const retained = values.retain === undefined ? undefined : resolve(values.retain
 if (retained !== undefined) {
   assert.ok(!lstatSync(retained, { throwIfNoEntry: false }), 'The retained package directory must not exist.');
 }
-const scratch = mkdtempSync(join(tmpdir(), 'owenflow-package-'));
+const scratch = mkdtempSync(join(tmpdir(), 'owenbound-package-'));
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -88,11 +88,11 @@ function assertFreshPackedDist(unpackedPackageDir, freshDistDir, repoRoot) {
 
 function assertNoInspectorInRuntime({ manifest, packedFiles, consumerDir, bundleInputs } = {}) {
   if (manifest) {
-    assert.equal(manifest.bin?.['owenflow-inspect'], undefined, 'Core manifest must not expose owenflow-inspect bin.');
+    assert.equal(manifest.bin?.['owenbound-inspect'], undefined, 'Core manifest must not expose owenbound-inspect bin.');
     assert.equal(manifest.exports?.['./adapters/filesystem'], undefined, 'Core manifest must not export ./adapters/filesystem.');
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
       assert.equal(
-        manifest[field]?.['@typicalday/owenflow-inspect'],
+        manifest[field]?.['@typicalday/owenbound-inspect'],
         undefined,
         `Inspector package must not appear in runtime ${field}.`,
       );
@@ -102,19 +102,19 @@ function assertNoInspectorInRuntime({ manifest, packedFiles, consumerDir, bundle
     for (const file of packedFiles) {
       assert.doesNotMatch(
         file,
-        /(?:^|\/)(?:inspect|owenflow-inspect|adapters\/filesystem)(?:\/|\.|$)/u,
+        /(?:^|\/)(?:inspect|owenbound-inspect|adapters\/filesystem)(?:\/|\.|$)/u,
         `Inspector artifact must not be packed into core tarball: ${file}`,
       );
     }
   }
   if (consumerDir) {
     assert.ok(
-      !existsSync(join(consumerDir, 'node_modules/.bin/owenflow-inspect')),
+      !existsSync(join(consumerDir, 'node_modules/.bin/owenbound-inspect')),
       'The core installation exposed the optional inspector command',
     );
     assert.ok(
-      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenflow-inspect')),
-      'The core installation included @typicalday/owenflow-inspect',
+      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenbound-inspect')),
+      'The core installation included @typicalday/owenbound-inspect',
     );
   }
   if (bundleInputs) {
@@ -122,7 +122,7 @@ function assertNoInspectorInRuntime({ manifest, packedFiles, consumerDir, bundle
       const normalized = file.replaceAll('\\', '/');
       assert.doesNotMatch(
         normalized,
-        /(?:^|\/)(?:packages\/inspect|node_modules\/(?:@typicalday\/owenflow-inspect|\.pnpm\/@typicalday\+owenflow-inspect[^/]*))\//u,
+        /(?:^|\/)(?:packages\/inspect|node_modules\/(?:@typicalday\/owenbound-inspect|\.pnpm\/@typicalday\+owenbound-inspect[^/]*))\//u,
         `Inspector module entered runtime bundle: ${normalized}`,
       );
       assert.doesNotMatch(
@@ -136,11 +136,11 @@ function assertNoInspectorInRuntime({ manifest, packedFiles, consumerDir, bundle
 
 function assertNoRegistryWorkerInRuntime({ manifest, packedFiles, consumerDir, bundleInputs } = {}) {
   if (manifest) {
-    assert.equal(manifest.bin?.['owenflow-registry-worker'], undefined, 'Core manifest must not expose registry-worker bin.');
+    assert.equal(manifest.bin?.['owenbound-registry-worker'], undefined, 'Core manifest must not expose registry-worker bin.');
     assert.equal(manifest.exports?.['./registry-worker'], undefined, 'Core manifest must not export ./registry-worker.');
     for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
       assert.equal(
-        manifest[field]?.['@typicalday/owenflow-registry-worker'],
+        manifest[field]?.['@typicalday/owenbound-registry-worker'],
         undefined,
         `Registry worker package must not appear in runtime ${field}.`,
       );
@@ -157,11 +157,11 @@ function assertNoRegistryWorkerInRuntime({ manifest, packedFiles, consumerDir, b
   }
   if (consumerDir) {
     assert.ok(
-      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenflow-registry-worker')),
-      'The core installation included @typicalday/owenflow-registry-worker',
+      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenbound-registry-worker')),
+      'The core installation included @typicalday/owenbound-registry-worker',
     );
     assert.ok(
-      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenflow/packages/registry-worker')),
+      !existsSync(join(consumerDir, 'node_modules/@typicalday/owenbound/packages/registry-worker')),
       'The core installation included packages/registry-worker',
     );
   }
@@ -170,7 +170,7 @@ function assertNoRegistryWorkerInRuntime({ manifest, packedFiles, consumerDir, b
       const normalized = file.replaceAll('\\', '/');
       assert.doesNotMatch(
         normalized,
-        /(?:^|\/)(?:packages\/registry-worker|node_modules\/(?:@typicalday\/owenflow-registry-worker|\.pnpm\/@typicalday\+owenflow-registry-worker[^/]*))\//u,
+        /(?:^|\/)(?:packages\/registry-worker|node_modules\/(?:@typicalday\/owenbound-registry-worker|\.pnpm\/@typicalday\+owenbound-registry-worker[^/]*))\//u,
         `Registry worker module entered core runtime bundle: ${normalized}`,
       );
     }
@@ -236,7 +236,7 @@ function stageLocalDependencyTarball(pkgName, expectedVersion, destinationDir) {
 
 function installCoreInConsumer({ manager, directory, tarball, pkg, pnpmTool, pnpmStoreDir, cfSchemaTarball }) {
   const baseManifest = {
-    name: `owenflow-${manager}-consumer`,
+    name: `owenbound-${manager}-consumer`,
     private: true,
     type: 'module',
   };
@@ -322,19 +322,19 @@ function loadWorkerdToolchain() {
 async function qualifyStarterOnWorkerd({ manager, starterDir, workerdDir, workerdBinary, esbuild, repoRoot }) {
   const realRepo = realpathSync(repoRoot);
   const realStarter = realpathSync(starterDir);
-  const realInstalledPkg = realpathSync(join(starterDir, 'node_modules/@typicalday/owenflow'));
+  const realInstalledPkg = realpathSync(join(starterDir, 'node_modules/@typicalday/owenbound'));
   mkdirSync(workerdDir, { recursive: true });
 
   const workerEntry = join(workerdDir, 'starter-entry.ts');
   writeFileSync(workerEntry, `
-import { compileWorkflow, defineArtifact, defineStep, runWorkflow } from '@typicalday/owenflow';
-import { createInvocationRecorder } from '@typicalday/owenflow/recording';
-import { decodeInvocationRecord } from '@typicalday/owenflow/recording/format';
-import { r2RecordingSink } from '@typicalday/owenflow/adapters/r2';
+import { compileWorkflow, defineArtifact, defineStep, runWorkflow } from '@typicalday/owenbound';
+import { createInvocationRecorder } from '@typicalday/owenbound/recording';
+import { decodeInvocationRecord } from '@typicalday/owenbound/recording/format';
+import { r2RecordingSink } from '@typicalday/owenbound/adapters/r2';
 import {
   createDynamicStepWorkerHandler,
   createDynamicWorkerExecutor,
-} from '@typicalday/owenflow/adapters/dynamic-worker';
+} from '@typicalday/owenbound/adapters/dynamic-worker';
 import {
   CompositeReceiptStore,
   HttpReceiptStore,
@@ -346,7 +346,7 @@ import {
   createVerificationReceipt,
   createWebCryptoReceiptCrypto,
   verifyVerificationReceipt,
-} from '@typicalday/owenflow/verification';
+} from '@typicalday/owenbound/verification';
 import {
   IMPACT_PLAN_SCHEMA,
   MODULE_MANIFEST_SCHEMA,
@@ -358,12 +358,12 @@ import {
   resolveReverseDependencies,
   verifyModuleManifest,
   verifyReleaseCatalogEntry,
-} from '@typicalday/owenflow/registry';
+} from '@typicalday/owenbound/registry';
 import {
   ROLLOUT_TELEMETRY_SCHEMA,
   createRolloutController,
   wrapStepWithRollout,
-} from '@typicalday/owenflow/rollout';
+} from '@typicalday/owenbound/rollout';
 import {
   DYNAMIC_BUNDLE_SCHEMA,
   DynamicModuleError,
@@ -371,7 +371,7 @@ import {
   createVerifiedDynamicRunner,
   defineVerifiedDynamicStep,
   verifyDynamicModule,
-} from '@typicalday/owenflow/dynamic';
+} from '@typicalday/owenbound/dynamic';
 import starterWorker from ${JSON.stringify(join(starterDir, 'worker.ts'))};
 
 const probeArtifact = defineArtifact<{ note: string }>('probe.note', {
@@ -440,7 +440,7 @@ export default {
           node: 'workerd',
           platform: 'workerd',
           arch: 'wasm',
-          owenflowVersion: '0.1.0-rc.5',
+          owenboundVersion: '0.1.0-rc.5',
           runnerArgs: [],
         },
         policyDigest: zeroDigest,
@@ -452,7 +452,7 @@ export default {
         provenance: {
           recordedAt: '2026-12-30T00:00:00.000Z',
           commit: 'a'.repeat(40),
-          tool: 'owenflow-check',
+          tool: 'owenbound-check',
           toolVersion: '0.1.0-rc.5',
         },
         crypto,
@@ -561,7 +561,7 @@ export default {
         dependencies: [],
         receiptDigests: [zeroDigest],
         publishedAt: '2026-12-30T00:00:00.000Z',
-        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+        provenance: { commit: 'a'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.5' },
         crypto,
         signing: { keyId: 'workerd-reg-key', privateKey: keyPair.privateKey },
       });
@@ -573,7 +573,7 @@ export default {
         dependencies: [{ moduleId: 'domain.base', revision: '1.0.0', manifestDigest: baseManifest.integrity.digest }],
         receiptDigests: [],
         publishedAt: '2026-12-30T00:00:00.000Z',
-        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.5' },
+        provenance: { commit: 'a'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.5' },
         crypto,
         signing: { keyId: 'workerd-reg-key', privateKey: keyPair.privateKey },
       });
@@ -668,7 +668,7 @@ export default {
         contentDigest: computed.contentDigest,
         files: computed.files,
         publishedAt: '2026-12-31T00:00:00.000Z',
-        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+        provenance: { commit: 'a'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.6' },
         crypto,
         signing: { keyId: 'workerd-dyn-key', privateKey: keyPair.privateKey },
       });
@@ -733,14 +733,14 @@ export default {
       const identity = createVerificationIdentity({
         subject: { kind: 'unit', suite: 'steps/base/run.test.ts', owner: 'steps/base/run.ts' },
         files: [{ path: 'steps/base/run.ts', role: 'handler', digest: zeroDigest }],
-        runtime: { node: 'workerd', platform: 'workerd', arch: 'wasm', owenflowVersion: '0.1.0-rc.6', runnerArgs: [] },
+        runtime: { node: 'workerd', platform: 'workerd', arch: 'wasm', owenboundVersion: '0.1.0-rc.6', runnerArgs: [] },
         policyDigest: zeroDigest,
         toolVersion: '0.1.0-rc.6',
       });
       const receipt = await createVerificationReceipt({
         identity,
         verdict: { status: 'passed', exitCode: 0, durationMs: 2 },
-        provenance: { recordedAt: '2026-12-31T00:00:00.000Z', commit: 'a'.repeat(40), tool: 'owenflow-check', toolVersion: '0.1.0-rc.6' },
+        provenance: { recordedAt: '2026-12-31T00:00:00.000Z', commit: 'a'.repeat(40), tool: 'owenbound-check', toolVersion: '0.1.0-rc.6' },
         crypto,
         signing: { keyId: 'workerd-impact-key', privateKey: keyPair.privateKey },
       });
@@ -753,7 +753,7 @@ export default {
         contentDigest: zeroDigest,
         receiptDigests: [receipt.identityDigest],
         publishedAt: '2026-12-31T00:00:00.000Z',
-        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+        provenance: { commit: 'a'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.6' },
         crypto,
       });
       const consumerManifest = await createModuleManifest({
@@ -764,7 +764,7 @@ export default {
         dependencies: [{ moduleId: 'impact.base', revision: '1.0.0', manifestDigest: baseManifest.integrity.digest }],
         receiptDigests: [],
         publishedAt: '2026-12-31T00:00:00.000Z',
-        provenance: { commit: 'a'.repeat(40), tool: 'owenflow-registry', toolVersion: '0.1.0-rc.6' },
+        provenance: { commit: 'a'.repeat(40), tool: 'owenbound-registry', toolVersion: '0.1.0-rc.6' },
         crypto,
       });
       const baseEntry = await createReleaseCatalogEntryFromManifest({ manifest: baseManifest, epoch: 1, crypto });
@@ -859,8 +859,8 @@ export default {
 
   // Negative controls: workerd bundling must reject inspector or filesystem adapter imports in the core runtime consumer.
   for (const [label, specifier] of [
-    ['inspector package', '@typicalday/owenflow-inspect/filesystem'],
-    ['unexported filesystem adapter', '@typicalday/owenflow/adapters/filesystem'],
+    ['inspector package', '@typicalday/owenbound-inspect/filesystem'],
+    ['unexported filesystem adapter', '@typicalday/owenbound/adapters/filesystem'],
   ]) {
     const badEntry = join(workerdDir, `bad-${label.replaceAll(' ', '-')}.mjs`);
     writeFileSync(badEntry, `import { fileRecordingSink } from ${JSON.stringify(specifier)};\nexport default { fetch() { return new Response(String(Boolean(fileRecordingSink))); } };\n`);
@@ -1017,8 +1017,8 @@ try {
   mkdirSync(tools);
   const files = new Set(packed.files.map(({ path }) => path));
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  assert.equal(packed.name, '@typicalday/owenflow');
-  assert.equal(packed.filename, `typicalday-owenflow-${pkg.version}.tgz`);
+  assert.equal(packed.name, '@typicalday/owenbound');
+  assert.equal(packed.filename, `typicalday-owenbound-${pkg.version}.tgz`);
   const manifest = JSON.parse(execFileSync('tar', ['-xOzf', tarball, 'package/package.json'], { encoding: 'utf8' }));
   assert.equal(manifest.name, packed.name);
   assert.equal(manifest.version, pkg.version);
@@ -1054,13 +1054,13 @@ try {
     assert.ok(files.has(target.default.slice(2)), `Missing module ${target.default}`);
   }
 
-  assert.equal(pkg.bin['owenflow-policy'], 'tools/policy.mjs');
-  assert.ok(files.has(pkg.bin['owenflow-policy']));
-  assert.equal(pkg.bin['owenflow-check'], 'tools/check.mjs');
-  assert.ok(files.has(pkg.bin['owenflow-check']));
-  assert.equal(pkg.bin['owenflow-registry'], 'tools/registry.mjs');
-  assert.ok(files.has(pkg.bin['owenflow-registry']));
-  assert.equal(pkg.bin['owenflow-inspect'], undefined);
+  assert.equal(pkg.bin['owenbound-policy'], 'tools/policy.mjs');
+  assert.ok(files.has(pkg.bin['owenbound-policy']));
+  assert.equal(pkg.bin['owenbound-check'], 'tools/check.mjs');
+  assert.ok(files.has(pkg.bin['owenbound-check']));
+  assert.equal(pkg.bin['owenbound-registry'], 'tools/registry.mjs');
+  assert.ok(files.has(pkg.bin['owenbound-registry']));
+  assert.equal(pkg.bin['owenbound-inspect'], undefined);
   assert.equal(pkg.exports['./adapters/filesystem'], undefined);
   assertNoInspectorInRuntime({ manifest, packedFiles: files });
   assertNoRegistryWorkerInRuntime({ manifest, packedFiles: files });
@@ -1089,7 +1089,7 @@ try {
   // Negative controls for inspector-in-runtime and registry-worker-in-runtime guards.
   assert.throws(
     () => assertNoInspectorInRuntime({
-      manifest: { ...manifest, dependencies: { ...manifest.dependencies, '@typicalday/owenflow-inspect': pkg.version } },
+      manifest: { ...manifest, dependencies: { ...manifest.dependencies, '@typicalday/owenbound-inspect': pkg.version } },
     }),
     /Inspector package must not appear in runtime dependencies/u,
   );
@@ -1101,13 +1101,13 @@ try {
   );
   assert.throws(
     () => assertNoInspectorInRuntime({
-      bundleInputs: ['/tmp/consumer/node_modules/@typicalday/owenflow-inspect/filesystem/store.mjs'],
+      bundleInputs: ['/tmp/consumer/node_modules/@typicalday/owenbound-inspect/filesystem/store.mjs'],
     }),
     /Inspector module entered runtime bundle/u,
   );
   assert.throws(
     () => assertNoRegistryWorkerInRuntime({
-      manifest: { ...manifest, dependencies: { ...manifest.dependencies, '@typicalday/owenflow-registry-worker': pkg.version } },
+      manifest: { ...manifest, dependencies: { ...manifest.dependencies, '@typicalday/owenbound-registry-worker': pkg.version } },
     }),
     /Registry worker package must not appear in runtime dependencies/u,
   );
@@ -1125,7 +1125,7 @@ try {
   );
 
   // Install trusted tooling (TypeScript + @types/node + core tarball) once for consumer checks and fresh dist check.
-  writeFileSync(join(tools, 'package.json'), JSON.stringify({ name: 'trusted-owenflow-policy-check', private: true }));
+  writeFileSync(join(tools, 'package.json'), JSON.stringify({ name: 'trusted-owenbound-policy-check', private: true }));
   run(npm, [
     'install', '--save-dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--prefer-offline',
     tarball, 'typescript@5.9.3', `@types/node@${pkg.devDependencies['@types/node']}`,
@@ -1191,8 +1191,8 @@ try {
   rmSync(pnpmProbe);
 
   writeFileSync(join(app, 'contract.ts'), `
-import { ArtifactDefinition } from "@typicalday/owenflow/artifact";
-import type { Step } from "@typicalday/owenflow/step-api";
+import { ArtifactDefinition } from "@typicalday/owenbound/artifact";
+import type { Step } from "@typicalday/owenbound/step-api";
 
 const quoteSchema = {
   type: "object", properties: { text: { type: "string" } }, required: ["text"],
@@ -1212,11 +1212,11 @@ export type ReviseHandler = Step<{ original: typeof original }, { revised: typeo
 export const revise: ReviseHandler = ({ inputs }) => ({ revised: { text: inputs.original.text } });
 `;
   writeFileSync(join(app, stepPath), initial);
-  writeFileSync(join(app, '.owenflow-policy.json'), JSON.stringify({ steps: [{ path: stepPath, contract: 'contract.ts' }] }));
+  writeFileSync(join(app, '.owenbound-policy.json'), JSON.stringify({ steps: [{ path: stepPath, contract: 'contract.ts' }] }));
   const consumerSource = `
-import { compileWorkflow, describeWorkflow, runWorkflow } from "@typicalday/owenflow";
-import type { TraceEvent } from "@typicalday/owenflow";
-import { StepDefinition } from "@typicalday/owenflow/step-api";
+import { compileWorkflow, describeWorkflow, runWorkflow } from "@typicalday/owenbound";
+import type { TraceEvent } from "@typicalday/owenbound";
+import { StepDefinition } from "@typicalday/owenbound/step-api";
 import {
   CompositeReceiptStore,
   HttpReceiptStore,
@@ -1230,8 +1230,8 @@ import {
   createWebCryptoReceiptCrypto,
   planVerification,
   verifyVerificationReceipt,
-} from "@typicalday/owenflow/verification";
-import type { RemoteReceiptTrustPolicy, VerificationSuite } from "@typicalday/owenflow/verification";
+} from "@typicalday/owenbound/verification";
+import type { RemoteReceiptTrustPolicy, VerificationSuite } from "@typicalday/owenbound/verification";
 import {
   IMPACT_PLAN_SCHEMA,
   MODULE_MANIFEST_SCHEMA,
@@ -1242,16 +1242,16 @@ import {
   planRegistryImpact,
   resolveReverseDependencies,
   verifyModuleManifest,
-} from "@typicalday/owenflow/registry";
-import type { ImpactPlanV1, ModuleManifestV1, ReleaseCatalogEntryV1, ReverseDepResultV1 } from "@typicalday/owenflow/registry";
-import { createRolloutController, wrapStepWithRollout } from "@typicalday/owenflow/rollout";
+} from "@typicalday/owenbound/registry";
+import type { ImpactPlanV1, ModuleManifestV1, ReleaseCatalogEntryV1, ReverseDepResultV1 } from "@typicalday/owenbound/registry";
+import { createRolloutController, wrapStepWithRollout } from "@typicalday/owenbound/rollout";
 import {
   computeDynamicBundleContentDigest,
   createVerifiedDynamicRunner,
   defineVerifiedDynamicStep,
   verifyDynamicModule,
-} from "@typicalday/owenflow/dynamic";
-import { createDynamicStepWorkerHandler, createDynamicWorkerExecutor } from "@typicalday/owenflow/adapters/dynamic-worker";
+} from "@typicalday/owenbound/dynamic";
+import { createDynamicStepWorkerHandler, createDynamicWorkerExecutor } from "@typicalday/owenbound/adapters/dynamic-worker";
 import { original, revised } from "./contract.js";
 import { revise } from "./steps/revise.js";
 
@@ -1264,7 +1264,7 @@ const step = new StepDefinition({
 const workflow = compileWorkflow({ inputs: { original }, outputs: { revised }, steps: [step] });
 const events: TraceEvent[] = [];
 const result = await runWorkflow(workflow, {
-  inputs: { original: { text: "  Owenflow  " } },
+  inputs: { original: { text: "  Owenbound  " } },
   onTrace(event) { events.push(event); },
 });
 const text: string = result.outputs.revised.text;
@@ -1277,14 +1277,14 @@ const zeroDigest = \`sha256:\${"0".repeat(64)}\` as const;
 const receiptIdentity = createVerificationIdentity({
   subject: { kind: "unit", suite: "steps/revise.test.ts", owner: "steps/revise.ts" },
   files: [{ path: "steps/revise.ts", role: "handler", digest: zeroDigest }],
-  runtime: { node: "v22", platform: "linux", arch: "x64", owenflowVersion: "0.1.0-rc.5", runnerArgs: [] },
+  runtime: { node: "v22", platform: "linux", arch: "x64", owenboundVersion: "0.1.0-rc.5", runnerArgs: [] },
   policyDigest: zeroDigest,
   toolVersion: "0.1.0-rc.5",
 });
 const createdReceipt = await createVerificationReceipt({
   identity: receiptIdentity,
   verdict: { status: "passed", exitCode: 0, durationMs: 1 },
-  provenance: { recordedAt: "2026-12-30T00:00:00.000Z", commit: null, tool: "owenflow-check", toolVersion: "0.1.0-rc.5" },
+  provenance: { recordedAt: "2026-12-30T00:00:00.000Z", commit: null, tool: "owenbound-check", toolVersion: "0.1.0-rc.5" },
   crypto: receiptCrypto,
 });
 const trustPolicy: RemoteReceiptTrustPolicy = { allowUnsigned: true };
@@ -1320,7 +1320,7 @@ const moduleManifest: ModuleManifestV1 = await createModuleManifest({
   dependencies: [],
   receiptDigests: [createdReceipt.identityDigest],
   publishedAt: "2026-12-30T00:00:00.000Z",
-  provenance: { commit: null, tool: "owenflow-registry", toolVersion: "0.1.0-rc.5" },
+  provenance: { commit: null, tool: "owenbound-registry", toolVersion: "0.1.0-rc.5" },
   crypto: receiptCrypto,
 });
 const verifiedManifest = await verifyModuleManifest(moduleManifest, { crypto: receiptCrypto });
@@ -1354,7 +1354,7 @@ const dynManifest = await createModuleManifest({
   contentDigest: dynComputed.contentDigest,
   files: dynComputed.files,
   publishedAt: "2026-12-31T00:00:00.000Z",
-  provenance: { commit: null, tool: "owenflow-registry", toolVersion: "0.1.0-rc.6" },
+  provenance: { commit: null, tool: "owenbound-registry", toolVersion: "0.1.0-rc.6" },
   crypto: receiptCrypto,
   signing: { keyId: "consumer-dyn-key", privateKey: dynKeyPair.privateKey },
 });
@@ -1381,10 +1381,10 @@ const dynStep = defineVerifiedDynamicStep({
   runner: dynRunner,
 });
 const dynWorkflow = compileWorkflow({ inputs: { original }, outputs: { revised }, steps: [dynStep] });
-const dynResult = await runWorkflow(dynWorkflow, { inputs: { original: { text: "  Owenflow  " } } });
+const dynResult = await runWorkflow(dynWorkflow, { inputs: { original: { text: "  Owenbound  " } } });
 const rolledWorkflow = compileWorkflow({ inputs: { original }, outputs: { revised }, steps: [rolledStep] });
-const rolledResult = await runWorkflow(rolledWorkflow, { inputs: { original: { text: "  Owenflow  " } } });
-if (text !== "Owenflow" || describeWorkflow(workflow).steps.length !== 1 ||
+const rolledResult = await runWorkflow(rolledWorkflow, { inputs: { original: { text: "  Owenbound  " } } });
+if (text !== "Owenbound" || describeWorkflow(workflow).steps.length !== 1 ||
     events.length !== 2 || events[0] !== result.trace[0] || events[1] !== result.trace[1] ||
     result.trace[0]?.inputs[0]?.artifactName !== "quote.original" ||
     result.trace[1]?.outputs[0]?.artifactName !== "quote.revised" ||
@@ -1402,28 +1402,28 @@ if (text !== "Owenflow" || describeWorkflow(workflow).steps.length !== 1 ||
     !impactPlan.ok ||
     impactPlan.reused.length !== 1 ||
     !canonHash.startsWith("sha256:") ||
-    dynResult.outputs.revised.text !== "Owenflow" ||
-    rolledResult.outputs.revised.text !== "Owenflow") {
-  throw new Error("Unexpected output from isolated Owenflow consumer");
+    dynResult.outputs.revised.text !== "Owenbound" ||
+    rolledResult.outputs.revised.text !== "Owenbound") {
+  throw new Error("Unexpected output from isolated Owenbound consumer");
 }
 console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: plan.selected[0]?.id }));
 `;
   writeFileSync(join(app, 'consumer.mts'), consumerSource);
-  const base = commitFixture(app, ['package.json', 'consumer.mts', 'contract.ts', '.owenflow-policy.json', stepPath]);
+  const base = commitFixture(app, ['package.json', 'consumer.mts', 'contract.ts', '.owenbound-policy.json', stepPath]);
   const valid = initial.replace('inputs.original.text', 'inputs.original.text.trim()');
   writeFileSync(join(app, stepPath), valid);
-  const policy = join(tools, 'node_modules', '.bin', 'owenflow-policy');
-  const check = join(tools, 'node_modules', '.bin', 'owenflow-check');
-  const registryBin = join(app, 'node_modules', '.bin', 'owenflow-registry');
-  assert.match(run(registryBin, ['--help'], app), /Usage: owenflow-registry/u);
+  const policy = join(tools, 'node_modules', '.bin', 'owenbound-policy');
+  const check = join(tools, 'node_modules', '.bin', 'owenbound-check');
+  const registryBin = join(app, 'node_modules', '.bin', 'owenbound-registry');
+  assert.match(run(registryBin, ['--help'], app), /Usage: owenbound-registry/u);
   assert.match(
-    execFileSync(join(pnpmApp, 'node_modules', '.bin', 'owenflow-registry'), ['--help'], { cwd: pnpmApp, encoding: 'utf8' }),
-    /Usage: owenflow-registry/u,
+    execFileSync(join(pnpmApp, 'node_modules', '.bin', 'owenbound-registry'), ['--help'], { cwd: pnpmApp, encoding: 'utf8' }),
+    /Usage: owenbound-registry/u,
   );
   const policyArgs = [app, base, stepPath];
   run(policy, policyArgs, tools, 'inherit');
   const withoutTypeScript = spawnSync(process.execPath, [
-    join(app, 'node_modules', '.bin', 'owenflow-policy'), ...policyArgs,
+    join(app, 'node_modules', '.bin', 'owenbound-policy'), ...policyArgs,
   ], { cwd: app, encoding: 'utf8' });
   assert.equal(withoutTypeScript.status, 1);
   assert.match(withoutTypeScript.stderr, /Install TypeScript in the trusted policy tool installation/u);
@@ -1440,10 +1440,10 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
   writeFileSync(graph, `${graphSource}// Changed the graph outside the delegated task.\n`);
   deny(/Out-of-scope paths:[\s\S]*consumer\.mts/u);
   writeFileSync(graph, graphSource);
-  const inventory = join(app, '.owenflow-policy.json');
+  const inventory = join(app, '.owenbound-policy.json');
   const inventorySource = readFileSync(inventory, 'utf8');
   writeFileSync(inventory, JSON.stringify({ steps: [] }));
-  deny(/Out-of-scope paths:[\s\S]*\.owenflow-policy\.json/u);
+  deny(/Out-of-scope paths:[\s\S]*\.owenbound-policy\.json/u);
   writeFileSync(inventory, inventorySource);
   console.log('Consumer policy rejected an ambient effect and changes to the graph or inventory.');
 
@@ -1462,10 +1462,10 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
   let inspectorTarball;
   if (checksInspector) {
     const [inspector] = JSON.parse(run(npm, [
-      'pack', '--workspace', '@typicalday/owenflow-inspect', '--ignore-scripts', '--json', '--pack-destination', scratch,
+      'pack', '--workspace', '@typicalday/owenbound-inspect', '--ignore-scripts', '--json', '--pack-destination', scratch,
     ], root));
-    assert.equal(inspector.name, '@typicalday/owenflow-inspect');
-    assert.equal(inspector.filename, `typicalday-owenflow-inspect-${pkg.version}.tgz`);
+    assert.equal(inspector.name, '@typicalday/owenbound-inspect');
+    assert.equal(inspector.filename, `typicalday-owenbound-inspect-${pkg.version}.tgz`);
     inspectorTarball = join(scratch, inspector.filename);
     const inspectorDigest = sha256(readFileSync(inspectorTarball));
     const inspectorManifest = JSON.parse(execFileSync('tar', [
@@ -1477,7 +1477,7 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
     assert.deepEqual(inspectorManifest.publishConfig, manifest.publishConfig);
     assert.deepEqual(inspectorManifest.peerDependencies, { [pkg.name]: pkg.version });
     assert.equal(inspectorManifest.dependencies, undefined);
-    assert.deepEqual(inspectorManifest.bin, { 'owenflow-inspect': 'cli.mjs' });
+    assert.deepEqual(inspectorManifest.bin, { 'owenbound-inspect': 'cli.mjs' });
     assert.deepEqual(inspectorManifest.exports, {
       './filesystem': { types: './filesystem/store.d.mts', default: './filesystem/store.mjs' },
     });
@@ -1489,7 +1489,7 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
 
     const local = join(scratch, 'local-inspector');
     mkdirSync(local);
-    writeFileSync(join(local, 'package.json'), JSON.stringify({ name: 'owenflow-inspector-check', private: true, type: 'module' }));
+    writeFileSync(join(local, 'package.json'), JSON.stringify({ name: 'owenbound-inspector-check', private: true, type: 'module' }));
     run(npm, [
       'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', '--prefer-offline',
       tarball, inspectorTarball,
@@ -1497,15 +1497,15 @@ console.log(JSON.stringify({ text, status: result.trace[1]?.status, selected: pl
     const localInstalled = JSON.parse(run(npm, ['ls', '--omit=dev', '--all', '--json'], local));
     assert.deepEqual(Object.keys(localInstalled.dependencies).sort(), [pkg.name, inspector.name]);
     assert.equal(localInstalled.dependencies[inspector.name].dependencies[pkg.name].version, pkg.version);
-    const localBin = join(local, 'node_modules/.bin/owenflow-inspect');
-    assert.match(run(localBin, ['--help'], local), /owenflow-inspect/);
+    const localBin = join(local, 'node_modules/.bin/owenbound-inspect');
+    assert.match(run(localBin, ['--help'], local), /owenbound-inspect/);
     const localProbe = join(local, 'recording-consumer.mjs');
     cpSync(join(root, '.dev/fixtures/recording-consumer.mjs'), localProbe);
     run(localProbe, [localBin], local);
     writeFileSync(join(local, 'filesystem-consumer.mts'), `
-import type { RecordingSink } from "@typicalday/owenflow/recording";
-import { fileRecordingSink, listRecordings } from "@typicalday/owenflow-inspect/filesystem";
-import type { RecordingSummary } from "@typicalday/owenflow-inspect/filesystem";
+import type { RecordingSink } from "@typicalday/owenbound/recording";
+import { fileRecordingSink, listRecordings } from "@typicalday/owenbound-inspect/filesystem";
+import type { RecordingSummary } from "@typicalday/owenbound-inspect/filesystem";
 
 const sink: RecordingSink = fileRecordingSink("recordings");
 const list: Promise<RecordingSummary[]> = listRecordings("recordings");
@@ -1555,7 +1555,7 @@ void [sink, list];
         approved: false, requestId: 'req-1003', reason: 'over-limit',
       });
 
-      // Strict TypeScript compilation against the consumer's installed @typicalday/owenflow.
+      // Strict TypeScript compilation against the consumer's installed @typicalday/owenbound.
       const starterSuites = fullSuites(starterDir);
       assert.deepEqual(starterSuites, [
         'integration.test.ts',
@@ -1574,7 +1574,7 @@ void [sink, list];
       // Run starter unit, acceptance, and integration suites directly on Node.
       runTests(starterDir, starterSuites);
 
-      // Trusted owenflow-check and owenflow-policy against a committed baseline.
+      // Trusted owenbound-check and owenbound-policy against a committed baseline.
       const starterBase = commitFixture(starterDir, listCommitableFiles(starterDir));
       const starterReceiptStore = join(scratch, `starter-receipts-${manager}`);
       run(check, ['--full', '--base', starterBase, '--receipt-store', starterReceiptStore, '--write-receipts'], starterDir, 'inherit');
@@ -1601,7 +1601,7 @@ void [sink, list];
       // Negative control: step handler attempting to import the optional inspector must be rejected by policy.
       writeFileSync(
         assessPath,
-        `import { fileRecordingSink } from '@typicalday/owenflow-inspect/filesystem';\nvoid fileRecordingSink;\n${assessOriginal}`,
+        `import { fileRecordingSink } from '@typicalday/owenbound-inspect/filesystem';\nvoid fileRecordingSink;\n${assessOriginal}`,
       );
       const inspectorStepRejection = spawnSync(process.execPath, [policy, starterDir, starterBase, assessStep], {
         cwd: tools, encoding: 'utf8',
@@ -1641,7 +1641,7 @@ void [sink, list];
     ], createOrder);
     if (checksInspector) {
       installOrder();
-      assert.ok(!existsSync(join(createOrder, 'node_modules/@typicalday/owenflow-inspect')));
+      assert.ok(!existsSync(join(createOrder, 'node_modules/@typicalday/owenbound-inspect')));
       assert.ok(!existsSync(join(createOrder, 'node_modules/hono')));
       const { order, receipt } = await import('../examples/create-order/tests/order-cases.mjs');
       const result = run('--disable-warning=ExperimentalWarning', [
@@ -1654,7 +1654,7 @@ void [sink, list];
       ...(inspectorTarball === undefined ? [] : [inspectorTarball]),
     );
 
-    const orderInventory = JSON.parse(readFileSync(join(createOrder, '.owenflow-policy.json'), 'utf8'));
+    const orderInventory = JSON.parse(readFileSync(join(createOrder, '.owenbound-policy.json'), 'utf8'));
     const orderSuites = fullSuites(createOrder);
     const orderChecks = fullExamples ? orderSuites : values.suite;
     for (const suite of orderChecks) assert.ok(orderSuites.includes(suite), `Unknown installed order suite ${suite}`);
@@ -1692,7 +1692,7 @@ void [sink, list];
       ]);
       assert.match(selected, /^Defer workflows\/order\/steps\/price-order\/run\.test\.ts$/mu);
       writeFileSync(baseRatePath, baseRateSource);
-      console.log('Installed owenflow-check selected the base-rate suite and both consuming workflows.');
+      console.log('Installed owenbound-check selected the base-rate suite and both consuming workflows.');
 
       const price = 'workflows/order/steps/price-order/run.ts';
       const protectedTest = join(createOrder, 'workflows/order/steps/price-order/run.test.ts');

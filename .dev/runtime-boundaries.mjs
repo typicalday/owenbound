@@ -85,15 +85,15 @@ function permits(file, specifier, typeOnly) {
       return target.startsWith('packages/registry-worker/src/');
     }
     return [
-      '@typicalday/owenflow/registry',
-      '@typicalday/owenflow/verification',
+      '@typicalday/owenbound/registry',
+      '@typicalday/owenbound/verification',
       'cloudflare:workers',
     ].includes(target);
   }
   if (file.startsWith('packages/inspect/filesystem/')) {
     return target.startsWith('packages/inspect/filesystem/') ||
-      ['node:fs', 'node:fs/promises', 'node:crypto', 'node:path', '@typicalday/owenflow/recording/format'].includes(target) ||
-      typeOnly && target === '@typicalday/owenflow/recording';
+      ['node:fs', 'node:fs/promises', 'node:crypto', 'node:path', '@typicalday/owenbound/recording/format'].includes(target) ||
+      typeOnly && target === '@typicalday/owenbound/recording';
   }
   if (file === 'packages/inspect/server.mjs') return [
     'node:fs/promises', 'node:http', 'node:path', 'packages/inspect/filesystem/store.mjs',

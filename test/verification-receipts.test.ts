@@ -74,14 +74,14 @@ function sampleIdentity(): VerificationIdentityV1 {
       { path: 'steps/assess-request/run.ts', role: 'handler', digest: sha256Digest('export const assess = () => {};') },
       { path: 'steps/assess-request/contract.ts', role: 'contract', digest: sha256Digest('export type Assess = unknown;') },
       { path: 'steps/assess-request/run.test.ts', role: 'unit', digest: sha256Digest('test("ok", () => {});') },
-      { path: '.owenflow-policy.json', role: 'policy', digest: sha256Digest('{"steps":[]}') },
+      { path: '.owenbound-policy.json', role: 'policy', digest: sha256Digest('{"steps":[]}') },
     ],
     runtime: {
       node: 'v22.23.3',
       platform: 'darwin',
       arch: 'arm64',
-      owenflowVersion: '0.1.0-rc.4',
-      owenflowDigest: sha256Digest('owenflow-runtime'),
+      owenboundVersion: '0.1.0-rc.4',
+      owenboundDigest: sha256Digest('owenbound-runtime'),
       runnerArgs: ['--disable-warning=ExperimentalWarning', '--experimental-strip-types', '--test'],
     },
     policyDigest: sha256Digest('{"steps":[]}'),
@@ -93,7 +93,7 @@ test('createVerificationIdentity normalizes file ordering and produces determini
   const first = sampleIdentity();
   assert.equal(first.schema, VERIFICATION_IDENTITY_SCHEMA);
   assert.deepEqual(first.files.map((file) => file.path), [
-    '.owenflow-policy.json',
+    '.owenbound-policy.json',
     'steps/assess-request/contract.ts',
     'steps/assess-request/run.test.ts',
     'steps/assess-request/run.ts',
@@ -170,7 +170,7 @@ test('unsigned receipt creation, verification, and fail-closed tamper controls',
     provenance: {
       recordedAt: '2026-12-30T12:00:00.000Z',
       commit: 'a'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.4',
     },
     crypto: nodeCrypto,
@@ -255,7 +255,7 @@ test('Ed25519 signing binds exact domain-separated message and fails closed on w
     provenance: {
       recordedAt: '2026-12-30T12:05:00.000Z',
       commit: 'b'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.4',
     },
     crypto: nodeCrypto,
@@ -270,7 +270,7 @@ test('Ed25519 signing binds exact domain-separated message and fails closed on w
   assert.equal(signedReceipt.signature.keyId, 'key-a');
 
   // Independently verify exact signed message bytes using node:crypto directly.
-  const exactMessage = Buffer.from(`owenflow.verification-receipt.v1\n${signedReceipt.integrity.digest}`, 'utf8');
+  const exactMessage = Buffer.from(`owenbound.verification-receipt.v1\n${signedReceipt.integrity.digest}`, 'utf8');
   const rawSig = decodeBase64Url(signedReceipt.signature.value);
   assert.equal(rawSig.length, 64);
   assert.equal(nodeVerify(null, exactMessage, keyPairA.publicKey, Buffer.from(rawSig)), true);
@@ -350,7 +350,7 @@ test('MemoryReceiptStore enforces idempotent puts, immutability, and rejects uns
     provenance: {
       recordedAt: '2026-12-30T12:10:00.000Z',
       commit: 'c'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.4',
     },
     crypto: nodeCrypto,
@@ -414,7 +414,7 @@ test('createWebCryptoReceiptCrypto works end-to-end for SHA-256 and Ed25519 sign
     provenance: {
       recordedAt: '2026-12-30T12:15:00.000Z',
       commit: null,
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.4',
     },
     crypto: webCrypto,
@@ -484,7 +484,7 @@ test('HttpReceiptStore enforces URL policy, trust policy, conditional PUT, and t
     provenance: {
       recordedAt: '2026-12-30T12:20:00.000Z',
       commit: 'd'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: nodeCrypto,
@@ -754,7 +754,7 @@ test('R2ReceiptStore works structurally (zero SDK) with conditional put, trust c
     provenance: {
       recordedAt: '2026-12-30T12:30:00.000Z',
       commit: 'e'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: nodeCrypto,
@@ -882,7 +882,7 @@ test('CompositeReceiptStore performs local-first trust-checked read-through and 
     provenance: {
       recordedAt: '2026-12-30T12:40:00.000Z',
       commit: 'f'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: nodeCrypto,

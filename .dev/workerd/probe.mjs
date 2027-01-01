@@ -3,9 +3,9 @@ import { order, orderCases } from './order-cases.mjs';
 const cases = [
   {
     name: 'valid message',
-    body: '{"message":"  hello   Owenflow  "}',
+    body: '{"message":"  hello   Owenbound  "}',
     status: 200,
-    result: { message: 'hello Owenflow', words: 2 },
+    result: { message: 'hello Owenbound', words: 2 },
   },
   {
     name: 'schema-invalid message',
@@ -24,7 +24,7 @@ const cases = [
 export default {
   async test(_controller, { APP }) {
     for (const { name, body, status, result } of cases) {
-      const response = await APP.fetch('https://owenflow.test/normalize', {
+      const response = await APP.fetch('https://owenbound.test/normalize', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body,
@@ -40,19 +40,19 @@ export default {
 
     for (const { body, status, result, phase } of orderCases) {
       for (const recording of [false, true]) {
-        const response = await APP.fetch('https://owenflow.test/orders', {
+        const response = await APP.fetch('https://owenbound.test/orders', {
           method: 'POST',
           headers: { 'content-type': 'application/json', ...(recording && { 'x-test-record-order': 'yes' }) },
           body,
         });
         const actual = await response.json();
-        const id = response.headers.get('x-owenflow-invocation-id');
+        const id = response.headers.get('x-owenbound-invocation-id');
         const pairs = (value) => JSON.stringify(Object.entries(value).sort());
         if (response.status !== status || pairs(actual) !== pairs(result) || Boolean(id) !== recording) {
           throw new Error(`Worker order response mismatch at HTTP ${status}, recording=${recording}`);
         }
         if (!recording) continue;
-        const recorded = await APP.fetch(`https://owenflow.test/test-records/${id}`);
+        const recorded = await APP.fetch(`https://owenbound.test/test-records/${id}`);
         if (!recorded.ok) throw new Error('Worker did not store the recording');
         const serialized = await recorded.text();
         if (serialized.includes(order.orderId) || serialized.includes(order.sku)) {

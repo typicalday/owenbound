@@ -14,7 +14,7 @@ import type {
   RegistryVerifyKeyOptions,
 } from '../registry/index.ts';
 
-export const DYNAMIC_BUNDLE_SCHEMA = 'owenflow.dynamic-bundle.v1' as const;
+export const DYNAMIC_BUNDLE_SCHEMA = 'owenbound.dynamic-bundle.v1' as const;
 export const DEFAULT_MAX_DYNAMIC_MODULE_BYTES = 1024 * 1024;
 
 declare const verifiedModuleBundleBrand: unique symbol;

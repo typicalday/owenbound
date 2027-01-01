@@ -38,7 +38,7 @@ function sha256Digest(text) {
   return `sha256:${createHash('sha256').update(text).digest('hex')}`;
 }
 
-function makeTempDir(t, prefix = 'owenflow-receipt-store-') {
+function makeTempDir(t, prefix = 'owenbound-receipt-store-') {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -52,7 +52,7 @@ function sampleIdentity(label = 'v1') {
       owner: 'steps/assess-request/run.ts',
     },
     files: [
-      { path: '.owenflow-policy.json', role: 'policy', digest: sha256Digest('{"steps":[]}') },
+      { path: '.owenbound-policy.json', role: 'policy', digest: sha256Digest('{"steps":[]}') },
       { path: 'steps/assess-request/contract.ts', role: 'contract', digest: sha256Digest('export type C = number;') },
       { path: 'steps/assess-request/run.ts', role: 'handler', digest: sha256Digest(`export const run = () => "${label}";`) },
       { path: 'steps/assess-request/run.test.ts', role: 'unit', digest: sha256Digest('test("ok", () => {});') },
@@ -61,8 +61,8 @@ function sampleIdentity(label = 'v1') {
       node: process.version,
       platform: process.platform,
       arch: process.arch,
-      owenflowVersion: '0.1.0-rc.4',
-      owenflowDigest: sha256Digest('runtime-bundle'),
+      owenboundVersion: '0.1.0-rc.4',
+      owenboundDigest: sha256Digest('runtime-bundle'),
       runnerArgs: ['--disable-warning=ExperimentalWarning', '--experimental-strip-types', '--test'],
     },
     policyDigest: sha256Digest('{"steps":[]}'),
@@ -82,7 +82,7 @@ test('FileReceiptStore writes receipts at v1/<aa>/<identityHex>.json with 0o700/
     provenance: {
       recordedAt: '2026-12-30T13:00:00.000Z',
       commit: '1'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.4',
     },
     crypto: nodeReceiptCrypto,
@@ -131,7 +131,7 @@ test('FileReceiptStore enforces immutable EEXIST verification and rejects silent
     provenance: {
       recordedAt: '2026-12-30T13:05:00.000Z',
       commit: '2'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.4',
     },
     crypto: nodeReceiptCrypto,
@@ -191,7 +191,7 @@ test('FileReceiptStore fails closed on 1-byte tamper, corrupt JSON, wrong key, a
     provenance: {
       recordedAt: '2026-12-30T13:10:00.000Z',
       commit: '3'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.4',
     },
     crypto: nodeReceiptCrypto,
@@ -363,7 +363,7 @@ test('HttpReceiptStore and CompositeReceiptStore integrate with real loopback HT
     provenance: {
       recordedAt: '2026-12-30T13:20:00.000Z',
       commit: '4'.repeat(40),
-      tool: 'owenflow-check',
+      tool: 'owenbound-check',
       toolVersion: '0.1.0-rc.5',
     },
     crypto: nodeReceiptCrypto,
