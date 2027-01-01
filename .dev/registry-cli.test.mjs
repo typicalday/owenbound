@@ -909,3 +909,253 @@ test('owenbound-registry impact combines reverse-dep obligations with signed rec
   assert.equal(missingPlan.fallbackToFull, true);
   assert.equal(missingPlan.failureCode, 'target-not-found');
 });
+
+test('owenbound-registry publish --bundle-file, search, and fetch verify signatures, receipts, bundle SHA-256, and revocation fail-closed', async (t) => {
+  const scratch = makeTempDir(t);
+  const keyPair = generateEd25519KeyPair();
+  const privKeyPath = join(scratch, 'sign.pem');
+  const pubKeyPath = join(scratch, 'verify.pem');
+  writeFileSync(privKeyPath, keyPair.privateKeyPem, { mode: 0o600 });
+  writeFileSync(pubKeyPath, keyPair.publicKeyPem, { mode: 0o600 });
+
+  const sampleBundleBytes = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x6f, 0x77, 0x65, 0x6e, 0x62, 0x6f, 0x75, 0x6e, 0x64]);
+  const expectedBundleDigest = `sha256:${createHash('sha256').update(sampleBundleBytes).digest('hex')}`;
+  const bundleFile = join(scratch, 'mod-bundle.tgz');
+  writeFileSync(bundleFile, sampleBundleBytes);
+
+  const sampleReceipt = await createSampleSignedReceipt(keyPair, 'bundle-mod');
+  const receiptFile = join(scratch, 'bundle-receipt.json');
+  writeFileSync(receiptFile, `${canonicalJson(sampleReceipt)}\n`);
+
+  // 1. Local publish --bundle-file + fetch --verify-receipts round-trip
+  const localRegDir = join(scratch, 'local-reg');
+  const localPub = await invokeCli([
+    'publish',
+    '--registry-dir', localRegDir,
+    '--module-id', 'acme.pricing',
+    '--revision', '1.2.0',
+    '--kind', 'workflow',
+    '--bundle-file', bundleFile,
+    '--receipt', receiptFile,
+    '--sign-key', privKeyPath,
+    '--published-at', '2027-01-01T00:00:00.000Z',
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(localPub.exitCode, 0, localPub.stderr);
+  const localPubJson = JSON.parse(localPub.stdout);
+  assert.equal(localPubJson.bundle.bundleDigest, expectedBundleDigest);
+  assert.equal(localPubJson.manifest.contentDigest, expectedBundleDigest);
+
+  const localOutBundle = join(scratch, 'fetched-local.tgz');
+  const localFetch = await invokeCli([
+    'fetch',
+    '--registry-dir', localRegDir,
+    '--module-id', 'acme.pricing',
+    '--revision', '1.2.0',
+    '--verify-key', pubKeyPath,
+    '--require-signature',
+    '--verify-receipts',
+    '--out-bundle', localOutBundle,
+    '--json',
+  ], { cwd: scratch });
+  assert.equal(localFetch.exitCode, 0, localFetch.stderr);
+  const localFetchJson = JSON.parse(localFetch.stdout);
+  assert.equal(localFetchJson.ok, true);
+  assert.equal(localFetchJson.bundleDigest, expectedBundleDigest);
+  assert.equal(localFetchJson.receipts.verified.length, 1);
+  assert.deepEqual(readFileSync(localOutBundle), sampleBundleBytes);
+
+  // Negative control: mismatched --content-digest + --bundle-file fails before any upload
+  await assert.rejects(
+    () => invokeCli([
+      'publish',
+      '--registry-dir', localRegDir,
+      '--module-id', 'acme.pricing',
+      '--revision', '1.2.1',
+      '--bundle-file', bundleFile,
+      '--content-digest', sha256Digest('wrong'),
+      '--published-at', '2027-01-01T00:00:00.000Z',
+    ], { cwd: scratch }),
+    (err) => err instanceof RegistryIntegrityError && err.code === 'bundle-digest-mismatch',
+  );
+
+  // 2. Remote multi-tenant control plane simulation (atomic PUT /v1/manifests/:hex, 404 on /v1/catalog/releases)
+  const storedBundles = new Map();
+  const storedManifests = new Map();
+  const manifestMeta = new Map();
+  let tamperNextBundleGet = false;
+  const mockFetch = async (url, init = {}) => {
+    const u = new URL(String(url));
+    const method = (init.method || 'GET').toUpperCase();
+    const headers = new Headers(init.headers);
+    if (headers.get('authorization') !== 'Bearer test-secret') {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
+    }
+    const modMatch = /\/v1\/modules\/([0-9a-f]{64})$/u.exec(u.pathname);
+    if (modMatch) {
+      const hex = modMatch[1];
+      if (method === 'PUT') {
+        const bytes = new Uint8Array(init.body instanceof Uint8Array ? init.body : Buffer.from(init.body));
+        storedBundles.set(hex, bytes);
+        return new Response(JSON.stringify({ ok: true, status: 'created' }), { status: 201 });
+      }
+      if (method === 'GET') {
+        const bytes = storedBundles.get(hex);
+        if (!bytes) return new Response('not found', { status: 404 });
+        const out = tamperNextBundleGet ? new Uint8Array([0x00, 0x01, 0x02]) : bytes;
+        tamperNextBundleGet = false;
+        return new Response(out, { status: 200, headers: { 'content-type': 'application/gzip' } });
+      }
+    }
+    const manMatch = /\/v1\/manifests\/([0-9a-f]{64})$/u.exec(u.pathname);
+    if (manMatch) {
+      const hex = manMatch[1];
+      if (method === 'PUT') {
+        storedManifests.set(hex, String(init.body));
+        manifestMeta.set(hex, {
+          description: headers.get('x-owenbound-description') || '',
+          bundleDigest: headers.get('x-owenbound-bundle-digest') || null,
+          status: 'active',
+        });
+        return new Response(JSON.stringify({ ok: true, status: 'created' }), { status: 201 });
+      }
+      if (method === 'GET') {
+        const raw = storedManifests.get(hex);
+        if (!raw) return new Response('not found', { status: 404 });
+        const meta = manifestMeta.get(hex);
+        return new Response(raw, {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'x-owenbound-status': meta.status },
+        });
+      }
+    }
+    if (u.pathname.endsWith('/v1/catalog/releases')) {
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    }
+    if (u.pathname === '/v1/catalog' && method === 'GET') {
+      const items = [];
+      for (const [hex, raw] of storedManifests.entries()) {
+        const parsed = JSON.parse(raw);
+        const meta = manifestMeta.get(hex);
+        if (meta.status === 'revoked' && u.searchParams.get('includeRevoked') !== 'true') continue;
+        items.push({
+          org: 'acme',
+          project: 'billing',
+          visibility: 'private',
+          moduleId: parsed.moduleId,
+          revision: parsed.revision,
+          kind: parsed.kind,
+          status: meta.status,
+          description: meta.description,
+          manifestDigest: parsed.integrity.digest,
+          contentDigest: parsed.contentDigest,
+          bundleDigest: meta.bundleDigest,
+        });
+      }
+      return new Response(JSON.stringify({ schema: 'owenbound.catalog.v1', count: items.length, items }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const remoteEnv = { TEST_REG_AUTH: 'Bearer test-secret' };
+  const remoteBase = 'http://127.0.0.1:8787/orgs/acme/projects/billing';
+
+  const remotePub = await invokeCli([
+    'publish',
+    '--registry-url', remoteBase,
+    '--auth-env', 'TEST_REG_AUTH',
+    '--module-id', 'acme.invoice',
+    '--revision', '2.0.0',
+    '--kind', 'workflow',
+    '--bundle-file', bundleFile,
+    '--description', 'Invoice calculation workflow',
+    '--sign-key', privKeyPath,
+    '--published-at', '2027-01-01T00:00:00.000Z',
+    '--json',
+  ], { cwd: scratch, env: remoteEnv, fetch: mockFetch });
+  assert.equal(remotePub.exitCode, 0, remotePub.stderr);
+  const remotePubJson = JSON.parse(remotePub.stdout);
+  assert.equal(remotePubJson.status, 'published');
+  assert.equal(remotePubJson.bundle.bundleDigest, expectedBundleDigest);
+  const manifestHex = remotePubJson.manifestDigest.slice('sha256:'.length);
+  assert.equal(manifestMeta.get(manifestHex).description, 'Invoice calculation workflow');
+  assert.equal(manifestMeta.get(manifestHex).bundleDigest, expectedBundleDigest);
+
+  // Authenticated search
+  const searchRun = await invokeCli([
+    'search',
+    '--registry-url', remoteBase,
+    '--auth-env', 'TEST_REG_AUTH',
+    '--query', 'invoice',
+    '--json',
+  ], { cwd: scratch, env: remoteEnv, fetch: mockFetch });
+  assert.equal(searchRun.exitCode, 0, searchRun.stderr);
+  const searchJson = JSON.parse(searchRun.stdout);
+  assert.equal(searchJson.count, 1);
+  assert.equal(searchJson.items[0].moduleId, 'acme.invoice');
+
+  // Verified remote fetch into --out-dir
+  const outDir = join(scratch, 'remote-fetched');
+  const remoteFetch = await invokeCli([
+    'fetch',
+    '--registry-url', remoteBase,
+    '--auth-env', 'TEST_REG_AUTH',
+    '--module-id', 'acme.invoice',
+    '--revision', '2.0.0',
+    '--verify-key', pubKeyPath,
+    '--require-signature',
+    '--out-dir', outDir,
+    '--json',
+  ], { cwd: scratch, env: remoteEnv, fetch: mockFetch });
+  assert.equal(remoteFetch.exitCode, 0, remoteFetch.stderr);
+  const remoteFetchJson = JSON.parse(remoteFetch.stdout);
+  assert.equal(remoteFetchJson.ok, true);
+  assert.deepEqual(readFileSync(remoteFetchJson.outBundle), sampleBundleBytes);
+
+  // Negative control: tampered bundle bytes from remote fail closed
+  tamperNextBundleGet = true;
+  const tamperedOut = join(scratch, 'tampered.tgz');
+  await assert.rejects(
+    () => invokeCli([
+      'fetch',
+      '--registry-url', remoteBase,
+      '--auth-env', 'TEST_REG_AUTH',
+      '--digest', remotePubJson.manifestDigest,
+      '--verify-key', pubKeyPath,
+      '--require-signature',
+      '--out-bundle', tamperedOut,
+    ], { cwd: scratch, env: remoteEnv, fetch: mockFetch }),
+    (err) => err instanceof RegistryIntegrityError && err.code === 'bundle-digest-mismatch',
+  );
+  assert.equal(existsSync(tamperedOut), false);
+
+  // Negative control: revoked manifest rejected unless --allow-revoked
+  manifestMeta.get(manifestHex).status = 'revoked';
+  const revokedFetch = await invokeCli([
+    'fetch',
+    '--registry-url', remoteBase,
+    '--auth-env', 'TEST_REG_AUTH',
+    '--digest', remotePubJson.manifestDigest,
+    '--verify-key', pubKeyPath,
+    '--require-signature',
+    '--json',
+  ], { cwd: scratch, env: remoteEnv, fetch: mockFetch });
+  assert.equal(revokedFetch.exitCode, 1);
+  assert.equal(JSON.parse(revokedFetch.stdout).code, 'manifest-revoked');
+
+  const allowedRevoked = await invokeCli([
+    'fetch',
+    '--registry-url', remoteBase,
+    '--auth-env', 'TEST_REG_AUTH',
+    '--digest', remotePubJson.manifestDigest,
+    '--verify-key', pubKeyPath,
+    '--require-signature',
+    '--allow-revoked',
+    '--json',
+  ], { cwd: scratch, env: remoteEnv, fetch: mockFetch });
+  assert.equal(allowedRevoked.exitCode, 0, allowedRevoked.stderr);
+  assert.equal(JSON.parse(allowedRevoked.stdout).lifecycleStatus, 'revoked');
+});

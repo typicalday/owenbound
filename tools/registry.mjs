@@ -85,6 +85,7 @@ export const LOCAL_CATALOG_SCHEMA = 'owenbound.local-catalog.v1';
 export const REGISTRY_REUSE_SCHEMA = 'owenbound.registry-reuse.v1';
 export const DEFAULT_HTTP_REGISTRY_TIMEOUT_MS = 10_000;
 export const DEFAULT_HTTP_REGISTRY_MAX_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_HTTP_BUNDLE_MAX_BYTES = 10 * 1024 * 1024;
 
 const HEADER_CRLF_PATTERN = /[\r\n]/u;
 
@@ -481,6 +482,61 @@ export class FileRegistryStore {
       ...options,
     });
   }
+
+  bundlePath(bundleDigest) {
+    const digest = assertSha256Digest(bundleDigest, 'bundleDigest');
+    const hex = extractSha256Hex(digest);
+    const shard = hex.slice(0, 2);
+    const bundlesDir = join(this.#rootDir, 'bundles');
+    const versionDir = join(bundlesDir, 'v1');
+    const shardDir = join(versionDir, shard);
+    const filePath = join(shardDir, `${hex}.bin`);
+    return { digest, hex, shard, bundlesDir, versionDir, shardDir, filePath };
+  }
+
+  async putModuleBundle(bytes) {
+    const buf = bytes instanceof Uint8Array ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : Buffer.from(bytes);
+    const hex = createHash('sha256').update(buf).digest('hex');
+    const digest = `sha256:${hex}`;
+    const { bundlesDir, versionDir, shardDir, filePath } = this.bundlePath(digest);
+    ensurePrivateDirectory(this.#rootDir, { recursive: true });
+    ensurePrivateDirectory(bundlesDir);
+    ensurePrivateDirectory(versionDir);
+    ensurePrivateDirectory(shardDir);
+    try {
+      writeAtomicPrivateFile(filePath, buf, { immutable: true });
+      return { status: 'written', bundleDigest: digest, sizeBytes: buf.byteLength, path: filePath };
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      const existing = readRegularFileBytesNoFollow(filePath, 'Existing module bundle', { allowMissing: true });
+      if (existing === null) {
+        throw new RegistryConflictError(`Module bundle vanished during EEXIST check: ${filePath}`, { digest });
+      }
+      const existingHex = createHash('sha256').update(existing).digest('hex');
+      if (existingHex !== hex) {
+        throw new RegistryIntegrityError('bundle-digest-mismatch', `Existing module bundle at ${filePath} failed SHA-256 verification`);
+      }
+      return { status: 'existing', bundleDigest: digest, sizeBytes: existing.byteLength, path: filePath };
+    }
+  }
+
+  async getModuleBundle(bundleDigest) {
+    const { digest, hex, bundlesDir, versionDir, shardDir, filePath } = this.bundlePath(bundleDigest);
+    if (!assertDirectoryNoSymlink(this.#rootDir, { allowMissing: true })) return null;
+    if (!assertDirectoryNoSymlink(bundlesDir, { allowMissing: true })) return null;
+    if (!assertDirectoryNoSymlink(versionDir, { allowMissing: true })) return null;
+    if (!assertDirectoryNoSymlink(shardDir, { allowMissing: true })) return null;
+    const bytes = readRegularFileBytesNoFollow(filePath, 'Module bundle', { allowMissing: true });
+    if (bytes === null) return null;
+    const actualHex = createHash('sha256').update(bytes).digest('hex');
+    if (actualHex !== hex) {
+      throw new RegistryIntegrityError(
+        'bundle-digest-mismatch',
+        `Stored module bundle failed SHA-256 check: expected ${digest}, got sha256:${actualHex}`,
+      );
+    }
+    return { bundleDigest: digest, bytes: new Uint8Array(bytes), contentType: 'application/octet-stream' };
+  }
 }
 
 export function createFileRegistryStore(storeDir, options = {}) {
@@ -495,7 +551,7 @@ async function cancelResponseBody(response) {
   }
 }
 
-async function readBoundedResponseText(response, maxBytes, url) {
+async function readBoundedResponseBytes(response, maxBytes, url) {
   const contentLength = response.headers.get('content-length');
   if (contentLength !== null) {
     const declared = Number.parseInt(contentLength.trim(), 10);
@@ -508,7 +564,6 @@ async function readBoundedResponseText(response, maxBytes, url) {
       );
     }
   }
-  const decoder = new TextDecoder('utf-8', { fatal: true });
   if (response.body !== null && typeof response.body.getReader === 'function') {
     const reader = response.body.getReader();
     const chunks = [];
@@ -538,11 +593,7 @@ async function readBoundedResponseText(response, maxBytes, url) {
       merged.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    try {
-      return decoder.decode(merged);
-    } catch (error) {
-      throw new RegistryIntegrityError('corrupt-json', `Remote registry body is not valid UTF-8: ${error.message}`);
-    }
+    return merged;
   }
   const buf = await response.arrayBuffer();
   if (buf.byteLength > maxBytes) {
@@ -552,8 +603,14 @@ async function readBoundedResponseText(response, maxBytes, url) {
       { status: response.status },
     );
   }
+  return new Uint8Array(buf);
+}
+
+async function readBoundedResponseText(response, maxBytes, url) {
+  const merged = await readBoundedResponseBytes(response, maxBytes, url);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
   try {
-    return decoder.decode(new Uint8Array(buf));
+    return decoder.decode(merged);
   } catch (error) {
     throw new RegistryIntegrityError('corrupt-json', `Remote registry body is not valid UTF-8: ${error.message}`);
   }
@@ -667,7 +724,13 @@ export class HttpRegistryClient {
     return `${this.#baseUrl}/v1/manifests/${hex}`;
   }
 
-  async getManifest(manifestDigest, verifyOptions = {}) {
+  moduleBundleUrl(bundleDigest) {
+    const digest = assertSha256Digest(bundleDigest, 'bundleDigest');
+    const hex = extractSha256Hex(digest);
+    return `${this.#baseUrl}/v1/modules/${hex}`;
+  }
+
+  async getManifestWithMetadata(manifestDigest, verifyOptions = {}) {
     const digest = assertSha256Digest(manifestDigest, 'manifestDigest');
     const url = this.manifestUrl(digest);
     const response = await this.#request(url, {
@@ -682,6 +745,9 @@ export class HttpRegistryClient {
       await cancelResponseBody(response);
       throw new RegistryTransportError('HTTP_ERROR', `GET ${url} failed with HTTP ${response.status}`, { status: response.status });
     }
+    const lifecycleStatus = response.headers.get('x-owenbound-status') || null;
+    const org = response.headers.get('x-owenbound-org') || null;
+    const project = response.headers.get('x-owenbound-project') || null;
     const parsed = await this.#parseJson(response, url);
     const verified = await verifyModuleManifest(parsed, {
       ...verifyOptions,
@@ -691,22 +757,92 @@ export class HttpRegistryClient {
     if (!verified.ok) {
       throw new RegistryIntegrityError(verified.code, verified.message);
     }
-    return verified.manifest;
+    return { manifest: verified.manifest, lifecycleStatus, org, project };
   }
 
-  async putManifest(manifest) {
+  async getManifest(manifestDigest, verifyOptions = {}) {
+    const res = await this.getManifestWithMetadata(manifestDigest, verifyOptions);
+    return res ? res.manifest : null;
+  }
+
+  async putModuleBundle(bytes, options = {}) {
+    const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const hex = createHash('sha256').update(buf).digest('hex');
+    const bundleDigest = `sha256:${hex}`;
+    const url = this.moduleBundleUrl(bundleDigest);
+    const contentType = typeof options.contentType === 'string' && options.contentType.trim().length > 0
+      ? options.contentType.trim()
+      : 'application/gzip';
+    if (HEADER_CRLF_PATTERN.test(contentType)) {
+      throw new TypeError('Invalid bundle contentType');
+    }
+    const response = await this.#request(url, {
+      method: 'PUT',
+      headers: this.#headers({
+        'content-type': contentType,
+      }),
+      body: buf,
+    });
+    await cancelResponseBody(response);
+    if (response.status === 200 || response.status === 201 || response.status === 204) {
+      return {
+        status: response.status === 200 ? 'existing' : 'written',
+        bundleDigest,
+        sizeBytes: buf.byteLength,
+      };
+    }
+    throw new RegistryTransportError('HTTP_ERROR', `PUT ${url} failed with HTTP ${response.status}`, { status: response.status });
+  }
+
+  async getModuleBundle(bundleDigest, options = {}) {
+    const digest = assertSha256Digest(bundleDigest, 'bundleDigest');
+    const expectedHex = extractSha256Hex(digest);
+    const url = this.moduleBundleUrl(digest);
+    const response = await this.#request(url, {
+      method: 'GET',
+      headers: this.#headers({ accept: 'application/octet-stream' }),
+    });
+    if (response.status === 404) {
+      await cancelResponseBody(response);
+      return null;
+    }
+    if (response.status !== 200) {
+      await cancelResponseBody(response);
+      throw new RegistryTransportError('HTTP_ERROR', `GET ${url} failed with HTTP ${response.status}`, { status: response.status });
+    }
+    const maxBytes = options.maxBytes ?? Math.max(this.#maxBytes, DEFAULT_HTTP_BUNDLE_MAX_BYTES);
+    const contentType = response.headers.get('content-type') || 'application/octet-stream';
+    const bytes = await readBoundedResponseBytes(response, maxBytes, url);
+    const actualHex = createHash('sha256').update(bytes).digest('hex');
+    if (actualHex !== expectedHex) {
+      throw new RegistryIntegrityError(
+        'bundle-digest-mismatch',
+        `Downloaded module bundle failed SHA-256 verification: expected ${digest}, got sha256:${actualHex}`,
+      );
+    }
+    return { bundleDigest: digest, bytes, contentType };
+  }
+
+  async putManifest(manifest, options = {}) {
     const verified = await verifyModuleManifest(manifest, { crypto: this.#crypto });
     if (!verified.ok) {
       throw new RegistryIntegrityError(verified.code, verified.message);
     }
     const clean = verified.manifest;
     const url = this.manifestUrl(clean.integrity.digest);
+    const extraHeaders = {
+      'content-type': 'application/json',
+      'if-none-match': '*',
+    };
+    if (typeof options.description === 'string' && options.description.trim().length > 0) {
+      extraHeaders['x-owenbound-description'] = options.description.replace(/[\r\n]+/gu, ' ').trim().slice(0, 1000);
+    }
+    if (options.bundleDigest !== undefined) {
+      extraHeaders['x-owenbound-bundle-digest'] = assertSha256Digest(options.bundleDigest, 'bundleDigest');
+    }
     const response = await this.#request(url, {
       method: 'PUT',
-      headers: this.#headers({
-        'content-type': 'application/json',
-        'if-none-match': '*',
-      }),
+      headers: this.#headers(extraHeaders),
       body: `${canonicalJson(clean)}\n`,
     });
     await cancelResponseBody(response);
@@ -746,7 +882,7 @@ export class HttpRegistryClient {
   }
 
   async publishRelease(manifest, options = {}) {
-    const manifestResult = await this.putManifest(manifest);
+    const manifestResult = await this.putManifest(manifest, options);
     const clean = decodeModuleManifest(manifest);
     const url = `${this.#baseUrl}/v1/catalog/releases`;
     const body = {
@@ -761,6 +897,24 @@ export class HttpRegistryClient {
       }),
       body: canonicalJson(body),
     });
+
+    // Control planes that index releases atomically on PUT /v1/manifests/:hex do not expose POST /v1/catalog/releases.
+    if (response.status === 404) {
+      await cancelResponseBody(response);
+      const entry = await createReleaseCatalogEntryFromManifest({
+        manifest: clean,
+        epoch: 0,
+        status: 'active',
+        recordedAt: clean.publishedAt,
+        crypto: this.#crypto,
+      });
+      return {
+        status: manifestResult.status === 'existing' ? 'existing' : 'published',
+        epoch: 0,
+        manifest: manifestResult,
+        entry,
+      };
+    }
 
     if (response.status === 409 || response.status === 412) {
       const detail = await readBoundedResponseText(response, Math.min(this.#maxBytes, 64 * 1024), url).catch(() => '');
@@ -784,6 +938,35 @@ export class HttpRegistryClient {
       manifest: manifestResult,
       entry,
     };
+  }
+
+  async searchCatalog(query = {}) {
+    const parsedBase = new URL(this.#baseUrl);
+    const scopedMatch = /^\/orgs\/([^/]+)\/projects\/([^/]+)$/u.exec(parsedBase.pathname.replace(/\/+$/u, ''));
+    const catalogOrigin = scopedMatch ? parsedBase.origin : this.#baseUrl;
+    const params = new URLSearchParams();
+    if (query.q) params.set('q', String(query.q));
+    const effectiveOrg = query.org ?? (scopedMatch ? decodeURIComponent(scopedMatch[1]) : undefined);
+    const effectiveProject = query.project ?? (scopedMatch ? decodeURIComponent(scopedMatch[2]) : undefined);
+    if (effectiveOrg) params.set('org', String(effectiveOrg));
+    if (effectiveProject) params.set('project', String(effectiveProject));
+    if (query.kind) params.set('kind', String(query.kind));
+    if (query.includeRevoked) params.set('includeRevoked', 'true');
+    const qs = params.toString();
+    const url = `${catalogOrigin}/v1/catalog${qs ? `?${qs}` : ''}`;
+    const response = await this.#request(url, {
+      method: 'GET',
+      headers: this.#headers({ accept: 'application/json' }),
+    });
+    if (response.status !== 200) {
+      await cancelResponseBody(response);
+      throw new RegistryTransportError('HTTP_ERROR', `GET ${url} failed with HTTP ${response.status}`, { status: response.status });
+    }
+    const parsed = await this.#parseJson(response, url);
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.items)) {
+      throw new RegistryIntegrityError('invalid-schema', `Remote catalog search at ${url} did not return an items array`);
+    }
+    return parsed;
   }
 
   async getRelease(moduleId, revision) {
@@ -987,7 +1170,9 @@ function usageText() {
     'Usage: owenbound-registry <command> [options]',
     '',
     'Commands:',
-    '  publish   Create/sign/publish a ModuleManifestV1 (and optional receipts) to a local or remote registry',
+    '  publish   Create/sign/publish a ModuleManifestV1 (and optional bundle & receipts) to a local or remote registry',
+    '  fetch     Download and cryptographically verify a module manifest, receipts, and immutable bundle',
+    '  search    Search an authenticated remote module catalog (owenbound.catalog.v1)',
     '  verify    Verify a ModuleManifestV1, ReleaseCatalogEntryV1, and optionally referenced verification receipts',
     '  query     Query manifests, catalog releases, or deterministic reverse dependencies (--reverse-deps)',
     '  reuse     Evaluate fail-closed verification receipt reuse for a manifest or identity digest list',
@@ -1033,8 +1218,21 @@ async function handlePublish(values, context) {
     attachedReceipts.push(verified.receipt);
   }
 
+  let bundleBytes = null;
+  let bundleDigest = undefined;
   let contentDigestFromFlags = values['content-digest'];
-  if (!contentDigestFromFlags && values['content-file']) {
+  if (values['bundle-file']) {
+    const bundlePath = resolvePath(cwd, values['bundle-file']);
+    bundleBytes = readRegularFileBytesNoFollow(bundlePath, 'Module bundle file');
+    bundleDigest = `sha256:${createHash('sha256').update(bundleBytes).digest('hex')}`;
+    if (contentDigestFromFlags && contentDigestFromFlags !== bundleDigest) {
+      throw new RegistryIntegrityError(
+        'bundle-digest-mismatch',
+        `--content-digest (${contentDigestFromFlags}) does not match SHA-256 of --bundle-file (${bundleDigest})`,
+      );
+    }
+    contentDigestFromFlags = bundleDigest;
+  } else if (!contentDigestFromFlags && values['content-file']) {
     const contentPath = resolvePath(cwd, values['content-file']);
     const rawBytes = readRegularFileBytesNoFollow(contentPath, 'Content file');
     contentDigestFromFlags = `sha256:${createHash('sha256').update(rawBytes).digest('hex')}`;
@@ -1141,6 +1339,17 @@ async function handlePublish(values, context) {
     }
   }
 
+  let uploadedBundle = null;
+  if (bundleBytes !== null && backend !== null) {
+    if (backend.kind === 'local') {
+      uploadedBundle = await backend.store.putModuleBundle(bundleBytes);
+    } else {
+      uploadedBundle = await backend.client.putModuleBundle(bundleBytes, {
+        ...(values['bundle-content-type'] ? { contentType: values['bundle-content-type'] } : {}),
+      });
+    }
+  }
+
   let published = null;
   const expectedEpoch = parseNonNegativeIntFlag(values['expected-epoch'], '--expected-epoch');
   if (backend?.kind === 'local') {
@@ -1151,6 +1360,8 @@ async function handlePublish(values, context) {
   } else if (backend?.kind === 'remote') {
     published = await backend.client.publishRelease(manifest, {
       ...(expectedEpoch !== undefined ? { expectedEpoch } : {}),
+      ...(values.description ? { description: values.description } : {}),
+      ...(bundleDigest !== undefined ? { bundleDigest } : {}),
     });
   }
 
@@ -1170,6 +1381,7 @@ async function handlePublish(values, context) {
     signed: manifest.signature !== undefined,
     ...(manifest.signature ? { keyId: manifest.signature.keyId } : {}),
     ...(published !== null ? { status: published.status, epoch: published.epoch, entry: published.entry } : {}),
+    ...(uploadedBundle !== null ? { bundle: uploadedBundle } : {}),
     ...(uploadedReceipts.length > 0 ? { receipts: uploadedReceipts } : {}),
     manifest,
   };
@@ -1767,6 +1979,226 @@ async function handleImpact(values, context) {
   return { exitCode: plan.ok ? 0 : 1, result: plan };
 }
 
+async function handleSearch(values, context) {
+  const backend = buildRegistryBackend(values, context);
+  if (!backend || backend.kind !== 'remote') {
+    throw new Error('search requires --registry-url <url>');
+  }
+  const result = await backend.client.searchCatalog({
+    ...(values.query ? { q: values.query } : {}),
+    ...(values.org ? { org: values.org } : {}),
+    ...(values.project ? { project: values.project } : {}),
+    ...(values.kind ? { kind: values.kind } : {}),
+    ...(values['include-revoked'] ? { includeRevoked: true } : {}),
+  });
+  const output = { ok: true, command: 'search', ...result };
+  if (values.json) {
+    context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+  } else if (result.items.length === 0) {
+    context.writeStdout('No matching modules found.\n');
+  } else {
+    for (const item of result.items) {
+      context.writeStdout(
+        `${item.org}/${item.project} ${item.moduleId}@${item.revision} [${item.kind}, ${item.status}] ${item.manifestDigest}\n`,
+      );
+    }
+  }
+  return { exitCode: 0, result: output };
+}
+
+async function handleFetch(values, context) {
+  const { cwd, env, fetchImpl } = context;
+  const backend = buildRegistryBackend(values, context);
+  if (!backend) {
+    throw new Error('fetch requires --registry-dir <dir> or --registry-url <url>');
+  }
+  const verifyKey = values['verify-key'] ? loadEd25519PublicKey(resolvePath(cwd, values['verify-key'])) : null;
+  const verifyOpts = {
+    crypto: nodeReceiptCrypto,
+    ...(verifyKey ? { publicKey: verifyKey.publicKey } : {}),
+    ...(values['expected-key-id'] ? { expectedKeyId: values['expected-key-id'] } : {}),
+    ...(values['require-signature'] ? { requireSignature: true } : {}),
+  };
+
+  let targetDigest = values.digest;
+  let catalogBundleDigest = null;
+  let lifecycleStatus = null;
+
+  if (!targetDigest) {
+    if (!values['module-id'] || !values.revision) {
+      throw new Error('fetch requires --digest <sha256:...> or both --module-id and --revision');
+    }
+    if (backend.kind === 'local') {
+      const release = await backend.store.getRelease(values['module-id'], values.revision);
+      if (!release.entry) {
+        const output = { ok: false, command: 'fetch', code: 'not-found', message: `Release ${values['module-id']}@${values.revision} not found` };
+        if (values.json) context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+        else context.writeStderr(`${output.message}\n`);
+        return { exitCode: 1, result: output };
+      }
+      targetDigest = release.entry.manifestDigest;
+      lifecycleStatus = release.entry.status === 'yanked' ? 'revoked' : release.entry.status;
+    } else {
+      const catalog = await backend.client.searchCatalog({
+        q: values['module-id'],
+        ...(values.org ? { org: values.org } : {}),
+        ...(values.project ? { project: values.project } : {}),
+        includeRevoked: true,
+      });
+      const match = catalog.items.find(
+        (i) => i.moduleId === values['module-id'] && i.revision === values.revision,
+      );
+      if (!match) {
+        const output = { ok: false, command: 'fetch', code: 'not-found', message: `Release ${values['module-id']}@${values.revision} not found` };
+        if (values.json) context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+        else context.writeStderr(`${output.message}\n`);
+        return { exitCode: 1, result: output };
+      }
+      targetDigest = match.manifestDigest;
+      catalogBundleDigest = match.bundleDigest || null;
+      lifecycleStatus = match.status || null;
+    }
+  }
+
+  let manifest;
+  if (backend.kind === 'local') {
+    manifest = await backend.store.getManifest(targetDigest, verifyOpts);
+  } else {
+    const res = await backend.client.getManifestWithMetadata(targetDigest, verifyOpts);
+    if (res) {
+      manifest = res.manifest;
+      if (res.lifecycleStatus) lifecycleStatus = res.lifecycleStatus;
+    } else {
+      manifest = null;
+    }
+  }
+
+  if (!manifest) {
+    const output = { ok: false, command: 'fetch', code: 'not-found', message: `Manifest ${targetDigest} not found` };
+    if (values.json) context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+    else context.writeStderr(`${output.message}\n`);
+    return { exitCode: 1, result: output };
+  }
+
+  if (lifecycleStatus === 'revoked' && !values['allow-revoked']) {
+    const output = {
+      ok: false,
+      command: 'fetch',
+      code: 'manifest-revoked',
+      message: `Manifest ${manifest.moduleId}@${manifest.revision} (${manifest.integrity.digest}) is revoked; pass --allow-revoked to override`,
+      moduleId: manifest.moduleId,
+      revision: manifest.revision,
+      manifestDigest: manifest.integrity.digest,
+    };
+    if (values.json) context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+    else context.writeStderr(`${output.message}\n`);
+    return { exitCode: 1, result: output };
+  }
+
+  let receiptChecks = null;
+  if (values['verify-receipts']) {
+    const defaultLocalDir = backend.kind === 'local' ? backend.store.receiptStore.rootDir : undefined;
+    const defaultRemoteUrl = backend.kind === 'remote' ? backend.client.baseUrl : undefined;
+    const configured = buildReceiptStoreForCli(values, { cwd, env, fetchImpl, defaultLocalDir, defaultRemoteUrl });
+    const lookupOpts = {
+      ...(verifyKey ? { publicKey: verifyKey.publicKey } : {}),
+      ...(values['expected-key-id'] ? { expectedKeyId: values['expected-key-id'] } : {}),
+      ...(values['require-signature'] ? { requireSignature: true } : {}),
+    };
+    const verifiedReceipts = [];
+    const failedReceipts = [];
+    for (const digest of manifest.receiptDigests) {
+      const lookup = await configured.store.lookup(digest, lookupOpts);
+      if (lookup.status === 'hit') {
+        verifiedReceipts.push({ identityDigest: digest, receiptDigest: lookup.receipt.integrity.digest, keyId: lookup.keyId ?? null });
+      } else {
+        failedReceipts.push({ identityDigest: digest, reason: lookup.reason, message: lookup.message });
+      }
+    }
+    receiptChecks = { verified: verifiedReceipts, failed: failedReceipts };
+    if (failedReceipts.length > 0) {
+      const output = {
+        ok: false,
+        command: 'fetch',
+        code: 'receipt-verification-failed',
+        message: `${failedReceipts.length} referenced verification receipt(s) failed verification`,
+        moduleId: manifest.moduleId,
+        revision: manifest.revision,
+        manifestDigest: manifest.integrity.digest,
+        receipts: receiptChecks,
+      };
+      if (values.json) context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+      else context.writeStderr(`${output.message}\n`);
+      return { exitCode: 1, result: output };
+    }
+  }
+
+  const bundleDigest = catalogBundleDigest || manifest.contentDigest;
+  const fetchedBundle = backend.kind === 'local'
+    ? await backend.store.getModuleBundle(bundleDigest)
+    : await backend.client.getModuleBundle(bundleDigest);
+
+  if (!fetchedBundle) {
+    const output = {
+      ok: false,
+      command: 'fetch',
+      code: 'bundle-not-found',
+      message: `Hosted module bundle ${bundleDigest} not found`,
+      moduleId: manifest.moduleId,
+      revision: manifest.revision,
+      manifestDigest: manifest.integrity.digest,
+      bundleDigest,
+    };
+    if (values.json) context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+    else context.writeStderr(`${output.message}\n`);
+    return { exitCode: 1, result: output };
+  }
+
+  let writtenBundlePath = null;
+  let writtenManifestPath = null;
+  if (values['out-dir']) {
+    const outDir = resolvePath(cwd, values['out-dir']);
+    ensurePrivateDirectory(outDir, { recursive: true });
+    const safeName = `${manifest.moduleId}-${manifest.revision}`.replace(/[^a-zA-Z0-9._-]+/gu, '_');
+    writtenBundlePath = join(outDir, `${safeName}.bundle`);
+    writtenManifestPath = join(outDir, `${safeName}.manifest.json`);
+    writeAtomicPrivateFile(writtenBundlePath, Buffer.from(fetchedBundle.bytes));
+    writeAtomicPrivateFile(writtenManifestPath, Buffer.from(`${canonicalJson(manifest)}\n`, 'utf8'));
+  }
+  if (values['out-bundle']) {
+    writtenBundlePath = resolvePath(cwd, values['out-bundle']);
+    ensurePrivateDirectory(dirname(writtenBundlePath), { recursive: true });
+    writeAtomicPrivateFile(writtenBundlePath, Buffer.from(fetchedBundle.bytes));
+  }
+  if (values['out-manifest']) {
+    writtenManifestPath = resolvePath(cwd, values['out-manifest']);
+    ensurePrivateDirectory(dirname(writtenManifestPath), { recursive: true });
+    writeAtomicPrivateFile(writtenManifestPath, Buffer.from(`${canonicalJson(manifest)}\n`, 'utf8'));
+  }
+
+  const output = {
+    ok: true,
+    command: 'fetch',
+    moduleId: manifest.moduleId,
+    revision: manifest.revision,
+    manifestDigest: manifest.integrity.digest,
+    bundleDigest: fetchedBundle.bundleDigest,
+    bundleBytes: fetchedBundle.bytes.byteLength,
+    lifecycleStatus: lifecycleStatus ?? 'active',
+    ...(writtenBundlePath ? { outBundle: writtenBundlePath } : {}),
+    ...(writtenManifestPath ? { outManifest: writtenManifestPath } : {}),
+    ...(receiptChecks ? { receipts: receiptChecks } : {}),
+  };
+  if (values.json) {
+    context.writeStdout(`${JSON.stringify(output, null, 2)}\n`);
+  } else {
+    context.writeStdout(
+      `Fetched ${manifest.moduleId}@${manifest.revision} (${fetchedBundle.bytes.byteLength} bytes, ${fetchedBundle.bundleDigest})\n`,
+    );
+  }
+  return { exitCode: 0, result: output };
+}
+
 export async function runRegistryCli(argv, options = {}) {
   const cwd = options.cwd ?? process.cwd();
   const env = options.env ?? process.env;
@@ -1798,6 +2230,17 @@ export async function runRegistryCli(argv, options = {}) {
       kind: { type: 'string' },
       'content-digest': { type: 'string' },
       'content-file': { type: 'string' },
+      'bundle-file': { type: 'string' },
+      'bundle-content-type': { type: 'string' },
+      description: { type: 'string' },
+      'out-bundle': { type: 'string' },
+      'out-manifest': { type: 'string' },
+      'out-dir': { type: 'string' },
+      query: { type: 'string' },
+      org: { type: 'string' },
+      project: { type: 'string' },
+      'include-revoked': { type: 'boolean' },
+      'allow-revoked': { type: 'boolean' },
       'published-at': { type: 'string' },
       commit: { type: 'string' },
       digest: { type: 'string' },
@@ -1833,6 +2276,10 @@ export async function runRegistryCli(argv, options = {}) {
   switch (command) {
     case 'publish':
       return handlePublish(values, context);
+    case 'fetch':
+      return handleFetch(values, context);
+    case 'search':
+      return handleSearch(values, context);
     case 'verify':
       return handleVerify(values, context);
     case 'query':
